@@ -53,6 +53,10 @@ def upgrade():
 def downgrade():
     op.drop_index("ucr_new_email_open", table_name="user_change_requests")
     op.drop_constraint("ucr_email_needs_address", "user_change_requests", type_="check")
+    op.execute(
+        "UPDATE notifications SET user_change_id = NULL "
+        "WHERE user_change_id IN (SELECT id FROM user_change_requests WHERE kind = 'email')"
+    )
     op.execute("DELETE FROM user_change_requests WHERE kind = 'email'")
     op.drop_constraint("ucr_kind", "user_change_requests", type_="check")
     op.create_check_constraint("ucr_kind", "user_change_requests", "kind IN ('phone','grant_owner')")

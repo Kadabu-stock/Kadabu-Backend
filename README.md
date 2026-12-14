@@ -35,7 +35,8 @@ start in staging or production if `OTP_DEV_CODE` is set.
 
 The older WhatsApp and SMS sign-in code is still in the repository but switched off.
 
-The API for the frontend is described in `docs/API.md`.
+The API for the frontend is described in `docs/API.md` (guide and every endpoint) and
+`docs/openapi.yaml` (OpenAPI 3.1, for Swagger/Redoc or generating TypeScript types).
 
 ## Production notes
 
