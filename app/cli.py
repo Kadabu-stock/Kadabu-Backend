@@ -6,6 +6,7 @@ from flask import current_app
 
 from .auth.hashing import hash_secret
 from .extensions import db
+from .mailer import normalise_email
 from .models import Driver, ExpenseType, Product, User, UserRole, Warehouse
 from .phones import normalise_phone
 
@@ -24,25 +25,74 @@ def register_cli(app) -> None:
     @app.cli.command("create-admin")
     @click.argument("name")
     @click.argument("phone")
-    def create_admin(name: str, phone: str):
-        """Add the first Admin on a new database. They set their PIN at their first Admin sign-in."""
+    @click.argument("email", required=False)
+    def create_admin(name: str, phone: str, email: str | None):
+        """Add the first Admin on a new database. They set their PIN at their first Admin sign-in.
+
+        flask create-admin "Full Name" "0803 000 0000" admin@example.com
+        """
         if db.session.query(UserRole.user_id).filter(UserRole.role == "admin").first() is not None:
             raise click.ClickException("An Admin already exists. Add more people from the app.")
         try:
             number = normalise_phone(phone)
         except Exception as e:  # noqa: BLE001
             raise click.ClickException(f"Phone number not recognised: {e}") from e
+        address = _email_arg(email)
         if db.session.query(User.id).filter(User.phone == number).first() is not None:
             raise click.ClickException("Someone already uses this phone number.")
-        u = User(name=name.strip(), phone=number, joined_at=datetime.now(UTC))
+        if address and db.session.query(User.id).filter(User.email == address).first() is not None:
+            raise click.ClickException("Someone already uses this email address.")
+        u = User(name=name.strip(), phone=number, email=address, joined_at=datetime.now(UTC))
         u.role_rows = [UserRole(role="admin")]
         db.session.add(u)
         db.session.commit()
         click.echo(f"Admin {u.name} added. Sign in with Admin sign-in: leave the PIN empty the first time.")
 
+    @app.cli.command("set-email")
+    @click.argument("phone")
+    @click.argument("email")
+    def set_email(phone: str, email: str):
+        """Give an email address to someone added before email sign-in (only if they have none).
+
+        flask set-email "0803 000 0000" person@example.com
+        To change an address someone already has, an Admin edits them in the app (Owner approves).
+        """
+        try:
+            number = normalise_phone(phone)
+        except Exception as e:  # noqa: BLE001
+            raise click.ClickException(f"Phone number not recognised: {e}") from e
+        address = _email_arg(email)
+        u = db.session.query(User).filter(User.phone == number, User.removed_at.is_(None)).one_or_none()
+        if u is None:
+            raise click.ClickException("Nobody active has that phone number.")
+        if u.email:
+            raise click.ClickException("They already have an email address. Change it from the app instead.")
+        if db.session.query(User.id).filter(User.email == address, User.removed_at.is_(None)).first() is not None:
+            raise click.ClickException("Someone already uses this email address.")
+        u.email = address
+        db.session.commit()
+        click.echo(f"{u.name} now signs in with {address}.")
+
     from .services.stock_cli import register_stock_cli
 
     register_stock_cli(app)
+
+
+def _email_arg(email: str | None) -> str | None:
+    if current_app.config.get("SIGNIN_CHANNEL") == "email" and not email:
+        raise click.ClickException("Give an email address: people sign in with it.")
+    if not email:
+        return None
+    try:
+        return normalise_email(email)
+    except Exception as e:  # noqa: BLE001
+        raise click.ClickException(f"Email address not recognised: {e}") from e
+
+
+def seed_email(name: str) -> str:
+    """Demo people sign in with <first name>@kadabu.test: umar@, musa@, hauwa@, fatima@ ..."""
+    first = name.removeprefix("Alhaji ").split()[0]
+    return f"{first.lower()}@kadabu.test"
 
 
 SEED_PEOPLE = [
@@ -74,7 +124,8 @@ def load_seed() -> dict:
     db.session.flush()
     users = {}
     for name, phone, roles, wh in SEED_PEOPLE:
-        u = User(name=name, phone=normalise_phone(phone), warehouse_id=whs[wh].id if wh else None)
+        email = seed_email(name)
+        u = User(name=name, phone=normalise_phone(phone), email=email, warehouse_id=whs[wh].id if wh else None)
         if name == "Fatima Garba":
             u.invite_code_hash = hash_secret("KD7Q2M")
             u.invite_expires = now + timedelta(days=7)

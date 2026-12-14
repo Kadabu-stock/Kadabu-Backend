@@ -79,6 +79,7 @@ def build() -> dict:
             "role": primary,
             "roles": roles,
             "phone": u.phone,
+            "email": u.email,
             "wh": sid(u.warehouse_id),
             "joined": u.joined_at is not None,
         }

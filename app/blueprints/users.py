@@ -10,7 +10,7 @@ from ..auth.middleware import requires
 from ..extensions import db
 from ..models import User, UserChangeRequest
 from ..phones import PhoneError, normalise_phone
-from ..schemas.base import HasPhone, Name, Strict, parse
+from ..schemas.base import Email, HasPhone, Name, Strict, check_email, parse
 from ..services import users as svc
 
 bp = Blueprint("users", __name__)
@@ -19,13 +19,20 @@ Role = Literal["admin", "owner", "po", "manager", "pos"]
 
 class CreateUser(HasPhone):
     name: Name
+    email: Email | None = None  # required while people sign in by email
     roles: list[Role] = Field(min_length=1, max_length=5)
     warehouseId: uuid.UUID | None = None
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v):
+        return check_email(v)
 
 
 class PatchUser(Strict):
     name: Name | None = None
     phone: str | None = None
+    email: Email | None = None
     roles: list[Role] | None = Field(default=None, min_length=1, max_length=5)
     warehouseId: uuid.UUID | None = None
 
@@ -38,6 +45,11 @@ class PatchUser(Strict):
             return normalise_phone(v)
         except PhoneError as e:
             raise ValueError(str(e)) from e
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v):
+        return check_email(v)
 
 
 class Decide(Strict):
@@ -59,7 +71,7 @@ def list_users():
 @requires("people.manage")
 def create_user():
     body = parse(CreateUser)
-    out = svc.create_user(body.name, body.phone, set(body.roles), body.warehouseId)
+    out = svc.create_user(body.name, body.phone, set(body.roles), body.warehouseId, email=body.email)
     return jsonify({**out, "user": svc.user_out(out["user"])}), 201
 
 
@@ -72,6 +84,7 @@ def patch_user(user_id):
         user_id,
         name=body.name,
         phone=body.phone,
+        email=body.email,
         roles=set(body.roles) if body.roles is not None else None,
         warehouse_id=body.warehouseId if "warehouseId" in sent else ...,
     )
@@ -108,6 +121,7 @@ def list_changes():
                     "userId": str(r.user_id),
                     "kind": r.kind,
                     "newPhone": r.new_phone,
+                    "newEmail": r.new_email,
                     "requestedBy": str(r.requested_by),
                     "createdAt": r.created_at.isoformat(),
                 }

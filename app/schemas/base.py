@@ -5,6 +5,7 @@ from flask import request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from ..errors import ApiError
+from ..mailer import EmailError, normalise_email
 from ..phones import PhoneError, normalise_phone
 
 
@@ -30,6 +31,27 @@ class HasPhone(Strict):
             return normalise_phone(v)
         except PhoneError as e:
             raise ValueError(str(e)) from e
+
+
+Email = Annotated[str, StringConstraints(min_length=3, max_length=254)]
+
+
+def check_email(v: str | None) -> str | None:
+    if v is None:
+        return v
+    try:
+        return normalise_email(v)
+    except EmailError as e:
+        raise ValueError(str(e)) from e
+
+
+class HasEmail(Strict):
+    email: Email
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:
+        return check_email(v)
 
 
 def parse[M: BaseModel](model: type[M]) -> M:

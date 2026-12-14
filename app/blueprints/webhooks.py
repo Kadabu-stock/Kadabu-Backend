@@ -1,5 +1,8 @@
 # app/blueprints/webhooks.py
-"""Meta's WhatsApp Cloud API calls these. Not for people or the app."""
+"""Meta's WhatsApp Cloud API calls these. Not for people or the app.
+
+Only live when SIGNIN_CHANNEL=whatsapp. Sign-in is by email now, so these answer 404.
+"""
 
 from flask import Blueprint, current_app, jsonify, request
 
@@ -10,6 +13,13 @@ from ..extensions import limiter
 from ..phones import PhoneError, normalise_phone
 
 bp = Blueprint("webhooks", __name__)
+
+
+@bp.before_request
+def whatsapp_only():
+    if current_app.config.get("SIGNIN_CHANNEL") != "whatsapp":
+        return "", 404
+    return None
 
 
 @bp.get("/webhooks/whatsapp")

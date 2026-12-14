@@ -43,13 +43,13 @@ def notify_role(role: str, kind: str, text: str, **links) -> int:
     return notify(active_users_with_role(role), kind, text, **links)
 
 
-def notify_admins_security(text: str, phone: str | None = None, organisation_id=None) -> None:
-    """Security alerts to every active Admin of the person's organisation, in their own transaction."""
+def notify_admins_security(text: str, who: str | None = None, organisation_id=None) -> None:
+    """Security alerts to every active Admin of the person's organisation, in their own transaction.
+    `who` is the person's phone or email address."""
     subject = None
-    if phone:
-        subject = db.session.execute(
-            select(User).where(User.phone == phone, User.removed_at.is_(None))
-        ).scalar_one_or_none()
+    if who:
+        col = User.email if "@" in who else User.phone
+        subject = db.session.execute(select(User).where(col == who, User.removed_at.is_(None))).scalar_one_or_none()
         if subject is not None:
             organisation_id = subject.organisation_id
     notify(

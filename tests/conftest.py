@@ -14,7 +14,10 @@ os.environ.update(
         "SECRET_KEY": "test-secret-key-test-secret-key-0000",
         "OTP_DEV_CODE": "",
         "APP_ORIGIN": "https://app.test",
-        "SIGNIN_CHANNEL": "sms",  # most tests use texted codes; tests/test_whatsapp_signin.py switches
+        # Sign-in by emailed code, as in production. test_phase2_signin.py (sms) and
+        # test_whatsapp_signin.py switch channel for their own tests.
+        "SIGNIN_CHANNEL": "email",
+        "EMAIL_PROVIDER": "console",
         "WHATSAPP_APP_SECRET": "test-whatsapp-app-secret",
         "WHATSAPP_VERIFY_TOKEN": "test-whatsapp-verify-token",
     }
@@ -58,6 +61,7 @@ def ctx(app):
         _empty_all_tables()
         limiter.reset()
         app.extensions["sms_outbox"] = []
+        app.extensions["email_outbox"] = []
         yield
         db.session.remove()
 
@@ -80,21 +84,40 @@ import re  # noqa: E402
 ORIGIN = {"Origin": "https://app.test"}
 
 
-def last_code(app, phone):
+def last_code(app, who):
+    """The newest code sent to a phone (SMS) or an email address."""
+    if "@" in who:
+        for to, subject, _ in reversed(app.extensions.get("email_outbox", [])):
+            m = re.search(r"code: (\d{6})", subject)
+            if to == who and m:
+                return m.group(1)
+        return None
     for to, text_ in reversed(app.extensions["sms_outbox"]):
-        if to == phone:
+        if to == who:
             m = re.search(r"code is (\d{6})", text_)
             if m:
                 return m.group(1)
     return None
 
 
+def _who(app, phone):
+    """Tests name people by phone. With email sign-in, return the field and value to send."""
+    if app.config["SIGNIN_CHANNEL"] != "email" or "@" in phone:
+        return ("email", phone) if "@" in phone else ("phone", phone)
+    from app.extensions import db
+    from app.models import User
+
+    email = db.session.query(User.email).filter(User.phone == phone, User.removed_at.is_(None)).scalar()
+    return "email", email
+
+
 def sign_in(app, phone, role=None):
-    """A fresh client signed in by SMS code; optionally switch to a role."""
+    """A fresh client signed in by a code (emailed, or texted); optionally switch to a role."""
     c = app.test_client()
-    r = c.post("/api/v1/auth/otp/send", json={"phone": phone}, headers=ORIGIN)
+    field, who = _who(app, phone)
+    r = c.post("/api/v1/auth/otp/send", json={field: who}, headers=ORIGIN)
     assert r.status_code == 200, r.json
-    r = c.post("/api/v1/auth/otp/verify", json={"phone": phone, "code": last_code(app, phone)}, headers=ORIGIN)
+    r = c.post("/api/v1/auth/otp/verify", json={field: who, "code": last_code(app, who)}, headers=ORIGIN)
     assert r.status_code == 200, r.json
     if role and r.json["activeRole"] != role:
         r = c.post("/api/v1/auth/role", json={"role": role}, headers=ORIGIN)
@@ -104,9 +127,10 @@ def sign_in(app, phone, role=None):
 
 def admin_sign_in(app, phone, pin="1234"):
     c = app.test_client()
-    r = c.post("/api/v1/auth/admin/pin", json={"phone": phone, "pin": pin}, headers=ORIGIN)
+    field, who = _who(app, phone)
+    r = c.post("/api/v1/auth/admin/pin", json={field: who, "pin": pin}, headers=ORIGIN)
     assert r.status_code == 200, r.json
-    r = c.post("/api/v1/auth/otp/verify", json={"phone": phone, "code": last_code(app, phone)}, headers=ORIGIN)
+    r = c.post("/api/v1/auth/otp/verify", json={field: who, "code": last_code(app, who)}, headers=ORIGIN)
     assert r.status_code == 200, r.json
     assert r.json["activeRole"] == "admin"
     return c
