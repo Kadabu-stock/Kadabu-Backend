@@ -23,6 +23,15 @@ AISHA = "+2348030001010"  # pos, Maiduguri
 API = "/api/v1"
 
 
+@pytest.fixture(autouse=True)
+def sms_channel(app):
+    """These tests cover the code rules with texted codes; tests/test_email_signin.py covers email."""
+    before = app.config["SIGNIN_CHANNEL"]
+    app.config["SIGNIN_CHANNEL"] = "sms"
+    yield
+    app.config["SIGNIN_CHANNEL"] = before
+
+
 def post(c, path, body=None):
     return c.post(API + path, json=body or {}, headers=ORIGIN)
 

@@ -118,11 +118,14 @@ def test_po_sees_only_sales_waiting_for_a_void_decision(app, seeded):
 
 def test_create_first_admin_once(app):
     runner = app.test_cli_runner()
-    r = runner.invoke(args=["create-admin", "Musa Abdullahi", "0803 000 1003"])
+    no_email = runner.invoke(args=["create-admin", "Musa Abdullahi", "0803 000 1003"])
+    assert no_email.exit_code != 0 and "email" in no_email.output
+    r = runner.invoke(args=["create-admin", "Musa Abdullahi", "0803 000 1003", " Musa@Example.COM "])
     assert r.exit_code == 0, r.output
     from app.models import User
 
     u = db.session.query(User).filter(User.phone == MUSA).one()
     assert u.has_role("admin") and u.pin_hash is None and u.joined_at is not None
-    again = runner.invoke(args=["create-admin", "Someone Else", "0803 000 1099"])
+    assert u.email == "musa@example.com"
+    again = runner.invoke(args=["create-admin", "Someone Else", "0803 000 1099", "else@example.com"])
     assert again.exit_code != 0 and "already exists" in again.output

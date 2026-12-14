@@ -17,10 +17,11 @@ SECRET = "test-whatsapp-app-secret"
 
 @pytest.fixture(autouse=True)
 def whatsapp_channel(app):
+    before = app.config["SIGNIN_CHANNEL"]
     app.config["SIGNIN_CHANNEL"] = "whatsapp"
     app.extensions["wa_outbox"] = []
     yield
-    app.config["SIGNIN_CHANNEL"] = "sms"
+    app.config["SIGNIN_CHANNEL"] = before
 
 
 def payload(sender: str, text: str) -> dict:

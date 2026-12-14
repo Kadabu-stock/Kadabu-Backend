@@ -27,16 +27,21 @@ pytest
 ruff check .
 ```
 
-Sign-in is by WhatsApp (`SIGNIN_CHANNEL=whatsapp`): the app shows a code to send to the business
-number. In development there is no Meta connection, so `POST /api/v1/dev/whatsapp
-{"from": "<phone>", "text": "KADABU 123456"}` (or the "pretend I sent it" button in the app) stands
-in for the message. With `SIGNIN_CHANNEL=sms` the text is printed in the server log and the code in
-`OTP_DEV_CODE` also works. The app refuses to start in staging or production if `OTP_DEV_CODE` is set.
+Sign-in is by email (`SIGNIN_CHANNEL=email`): the person types their email address and we send a
+6-digit code through SendGrid. In development (`EMAIL_PROVIDER=console`) the email is printed in the
+server log instead, and the code in `OTP_DEV_CODE` also works. The demo people from `flask seed` sign
+in with `<first name>@kadabu.test` (for example `umar@kadabu.test`, the Owner). The app refuses to
+start in staging or production if `OTP_DEV_CODE` is set.
+
+The older WhatsApp and SMS sign-in code is still in the repository but switched off.
+
+The API for the frontend is described in `docs/API.md` (guide and every endpoint) and
+`docs/openapi.yaml` (OpenAPI 3.1, for Swagger/Redoc or generating TypeScript types).
 
 ## Production notes
 
 - Set `APP_ENV=production`, a 32+ character `SECRET_KEY`, `REDIS_URL`, an https `APP_ORIGIN`,
-  the WhatsApp settings (docs/GO_LIVE.md section 2a), and `TRUSTED_PROXIES` to the exact number of proxies in front of the app.
+  the SendGrid settings (docs/GO_LIVE.md section 2a), and `TRUSTED_PROXIES` to the exact number of proxies in front of the app.
 - Create the two database users with `scripts/db_roles.sql`. Migrations run as
   `kadabu_migrate` (`DATABASE_MIGRATE_URL`); the API runs as `kadabu_app` (`DATABASE_URL`).
-- Start: `gunicorn -w 3 wsgi:app` and `rq worker`.
+- Start: `gunicorn -w 3 wsgi:app` and `rq worker email push sms` (the worker must name the queues).

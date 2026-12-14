@@ -4,8 +4,9 @@ Plain steps to put Kadabu Central Log on the internet. Do them in order.
 
 ## 0. What still blocks go-live
 
-- **WhatsApp business number.** People sign in by sending a code from their own WhatsApp to Kadabu's
-  WhatsApp number (section 2a). Until that number is set up with Meta, nobody can sign in.
+- **SendGrid.** People sign in with a code emailed to them through SendGrid (section 2a). Until a
+  SendGrid account with a verified sender is set up, nobody can sign in. Every person needs an email
+  address on their account.
 - **Phone alerts (Web Push)** are built but have not been tried against a real push service. Test on one
   Android phone and one iPhone (the iPhone needs Kadabu added to the Home Screen first) before telling the team.
 
@@ -24,7 +25,7 @@ Pieces to rent:
 | --- | --- | --- |
 | A small Linux server (2 GB RAM) | runs the backend, the worker and the web server | Hetzner, DigitalOcean, AWS Lightsail |
 | Managed PostgreSQL 16 | the data, with daily backups | the same provider's managed database |
-| Redis | rate limits, SMS and push queue | managed Redis or on the server |
+| Redis | rate limits, email and push queue | managed Redis or on the server |
 | S3-compatible storage | photos (invoices, damage, receipts) | Cloudflare R2, AWS S3 |
 | A domain with HTTPS | | any registrar; Caddy gets the certificate by itself |
 
@@ -39,11 +40,11 @@ Pieces to rent:
 | `REDIS_URL` | `redis://...` |
 | `APP_ORIGIN` | `https://app.example.com` (must be https, no trailing slash) |
 | `TRUSTED_PROXIES` | `1` (Caddy sits in front) |
-| `SIGNIN_CHANNEL` | `whatsapp` (the default). `sms` only if an SMS company is connected later |
-| `WHATSAPP_NUMBER` | the business number people send codes to, in `+234...` form |
-| `WHATSAPP_APP_SECRET` | Meta app → App settings → Basic → App secret |
-| `WHATSAPP_VERIFY_TOKEN` | any long random text you make up; type the same text into Meta (section 2a) |
-| `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` | optional: lets Kadabu reply "you're signed in" on WhatsApp |
+| `SIGNIN_CHANNEL` | `email` (the default) |
+| `EMAIL_PROVIDER` | `sendgrid` |
+| `SENDGRID_API_KEY` | from SendGrid (section 2a); starts with `SG.` |
+| `EMAIL_FROM` | the sender address you verified in SendGrid, e.g. `no-reply@yourdomain.com` |
+| `EMAIL_FROM_NAME` | `Kadabu` (the name people see) |
 | `STORAGE_BACKEND` | `s3` |
 | `STORAGE_ENDPOINT` | R2: `https://<account>.r2.cloudflarestorage.com`; AWS: leave empty |
 | `STORAGE_BUCKET`, `STORAGE_KEY`, `STORAGE_SECRET` | from the storage provider; the bucket stays private |
@@ -54,26 +55,27 @@ Pieces to rent:
 
 The app checks these at start-up and stops with a clear message if one is wrong.
 
-### 2a. WhatsApp sign-in setup (once)
+### 2a. Email sign-in setup with SendGrid (once)
 
-How it works: the app shows a code like `KADABU 482913` and a button that opens WhatsApp with that
-message ready. The person sends it to Kadabu's number. Meta passes the message to the backend, which
-checks it came from the phone number being signed in, and the app continues by itself.
+How it works: the person types their email address, Kadabu emails a 6-digit code through SendGrid,
+and they type the code into the app. The code lasts 10 minutes.
 
-Cost: messages people send to a business are free. The optional "you're signed in" reply is a
-service message; Meta gives the first 1,000 a month free per business number, which a team this
-size won't reach.
+Cost: SendGrid's free plan covers a team this size (check current limits on sendgrid.com/pricing).
 
-1. Get a phone number that is **not** on the normal WhatsApp or WhatsApp Business app (a new SIM is
-   easiest). It only needs to receive one SMS or call from Meta to verify it.
-2. At developers.facebook.com create an app of type **Business**, add the **WhatsApp** product, and
-   add the number under WhatsApp → API Setup. Finish the business verification Meta asks for.
-3. WhatsApp → Configuration → Webhook: callback URL `https://app.example.com/api/v1/webhooks/whatsapp`,
-   verify token = your `WHATSAPP_VERIFY_TOKEN`. Click Verify, then subscribe to the **messages** field.
-4. Put the app secret, verify token and number in the settings above. For replies, also create a
-   permanent System User token with `whatsapp_business_messaging` and set `WHATSAPP_TOKEN` and
-   `WHATSAPP_PHONE_NUMBER_ID`.
-5. Test: sign in on a phone, tap "Send on WhatsApp", send, and the app should continue within seconds.
+1. Create an account at sendgrid.com.
+2. Settings → Sender Authentication. Best: **Authenticate Your Domain** (add the DNS records it shows at
+   your domain registrar), so codes don't land in spam. Quickest: **Verify a Single Sender** with an
+   address you can open. Use that address (or one on the domain) as `EMAIL_FROM`.
+3. Settings → API Keys → Create API Key → **Restricted Access** → turn on only **Mail Send**. Copy the
+   key (shown once) into `SENDGRID_API_KEY`.
+4. Give everyone an email address: `flask create-admin "Full Name" "0803 000 0000" you@example.com`
+   for the first Admin, then Admins add each person's email in the app. For people added before
+   email sign-in, run `flask set-email "0803 000 0000" person@example.com` on the server.
+5. Test: sign in on a phone with your email; the code should arrive within a minute. If it doesn't,
+   look at SendGrid → Activity, and the worker's log.
+
+The older WhatsApp sign-in (`SIGNIN_CHANNEL=whatsapp`) is still in the code but switched off; its
+webhook answers 404.
 
 ### Photo bucket CORS
 
@@ -90,9 +92,9 @@ Phones upload photos straight to the bucket, so the bucket must accept uploads f
 git clone <backend repo> && cd Kadabu-Backend
 python3.12 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt
 flask db upgrade                       # uses DATABASE_MIGRATE_URL
-flask create-admin "Full Name" "0803 000 0000"   # the first Admin; never run `flask seed` here
+flask create-admin "Full Name" "0803 000 0000" you@example.com   # first Admin; never run `flask seed` here
 gunicorn -w 3 -b 127.0.0.1:8000 wsgi:app
-rq worker                              # second process: sends SMS and push
+rq worker email push sms               # second process: sends emails and push (name the queues)
 ```
 
 Run gunicorn and the worker as services (systemd) so they restart after a reboot.

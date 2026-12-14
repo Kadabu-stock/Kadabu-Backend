@@ -16,6 +16,7 @@ class User(db.Model):
     organisation_id: Mapped[uuid.UUID] = org_fk()
     name: Mapped[str] = mapped_column(Text, nullable=False)
     phone: Mapped[str] = mapped_column(Text, nullable=False)  # E.164
+    email: Mapped[str | None] = mapped_column(Text)  # lower-case; how people sign in (SIGNIN_CHANNEL=email)
     warehouse_id: Mapped[uuid.UUID | None] = fk("warehouses.id")
     pin_hash: Mapped[str | None] = mapped_column(Text)
     pin_failed: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
@@ -31,7 +32,15 @@ class User(db.Model):
         back_populates="user", cascade="all, delete-orphan", lazy="selectin"
     )
 
-    __table_args__ = (Index("users_phone_active", "phone", unique=True, postgresql_where=text("removed_at IS NULL")),)
+    __table_args__ = (
+        Index("users_phone_active", "phone", unique=True, postgresql_where=text("removed_at IS NULL")),
+        Index(
+            "users_email_active",
+            "email",
+            unique=True,
+            postgresql_where=text("removed_at IS NULL AND email IS NOT NULL"),
+        ),
+    )
 
     @property
     def roles(self) -> set[str]:
@@ -72,7 +81,9 @@ class Session(db.Model):
 class OtpCode(db.Model):
     __tablename__ = "otp_codes"
     id: Mapped[uuid.UUID] = uuid_pk()
-    phone: Mapped[str] = mapped_column(Text, nullable=False)
+    # Exactly one of phone / email: who the code was sent to (or, for WhatsApp, must come from).
+    phone: Mapped[str | None] = mapped_column(Text)
+    email: Mapped[str | None] = mapped_column(Text)
     purpose: Mapped[str] = mapped_column(Text, nullable=False)
     code_hash: Mapped[str] = mapped_column(Text, nullable=False)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
@@ -82,8 +93,12 @@ class OtpCode(db.Model):
     browser_hash: Mapped[str | None] = mapped_column(Text)  # WhatsApp: only this browser may finish
     created_at: Mapped[datetime] = now_col()
     __table_args__ = (
-        CheckConstraint("purpose IN ('signin','admin','admin_setup','invite','phone_change')", name="otp_purpose"),
+        CheckConstraint(
+            "purpose IN ('signin','admin','admin_setup','invite','phone_change','email_change')", name="otp_purpose"
+        ),
+        CheckConstraint("(phone IS NULL) <> (email IS NULL)", name="otp_phone_or_email"),
         Index("otp_codes_phone", "phone", "created_at"),
+        Index("otp_codes_email", "email", "created_at"),
         Index("otp_codes_browser", "browser_hash", unique=True, postgresql_where=text("browser_hash IS NOT NULL")),
     )
 
@@ -107,6 +122,8 @@ class UserChangeRequest(db.Model):
     kind = 'phone': takes effect only when the person signs in with a code sent to the
     new number; if the target holds `owner`, an Owner must approve first.
     kind = 'grant_owner': an Owner must approve before the role is added.
+    kind = 'email': an Owner must approve, then it takes effect only when the person signs in
+    with a code sent to the new address (SIGNIN_CHANNEL=email).
     """
 
     __tablename__ = "user_change_requests"
@@ -114,6 +131,7 @@ class UserChangeRequest(db.Model):
     user_id: Mapped[uuid.UUID] = fk("users.id", nullable=False)
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     new_phone: Mapped[str | None] = mapped_column(Text)
+    new_email: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, nullable=False, server_default="pending")
     requested_by: Mapped[uuid.UUID] = fk("users.id", nullable=False)
     decided_by: Mapped[uuid.UUID | None] = fk("users.id")
@@ -121,9 +139,11 @@ class UserChangeRequest(db.Model):
     applied_at: Mapped[datetime | None] = ts()
     created_at: Mapped[datetime] = now_col()
     __table_args__ = (
-        CheckConstraint("kind IN ('phone','grant_owner')", name="ucr_kind"),
+        CheckConstraint("kind IN ('phone','grant_owner','email')", name="ucr_kind"),
         CheckConstraint("status IN ('pending','approved','rejected','applied','cancelled')", name="ucr_status"),
         CheckConstraint("kind <> 'phone' OR new_phone IS NOT NULL", name="ucr_phone_needs_number"),
+        CheckConstraint("kind <> 'email' OR new_email IS NOT NULL", name="ucr_email_needs_address"),
         Index("ucr_new_phone_open", "new_phone", postgresql_where=text("status = 'approved'")),
+        Index("ucr_new_email_open", "new_email", postgresql_where=text("status = 'approved'")),
         Index("ucr_user", "user_id", "status"),
     )
