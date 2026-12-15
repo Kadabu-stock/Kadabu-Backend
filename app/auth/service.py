@@ -7,6 +7,7 @@ or their phone (the older SMS / WhatsApp channels, kept but not used).
 
 from datetime import timedelta
 
+from flask import current_app
 from sqlalchemy import select
 
 from ..errors import ApiError
@@ -31,6 +32,18 @@ def active_user(who: str, lock: bool = False) -> User | None:
 
 
 active_user_by_phone = active_user  # older name
+
+
+def email_for_phone(phone: str) -> str | None:
+    """Email sign-in by phone number: the email address of the person with this phone, if any."""
+    user = active_user(phone)
+    if user is None:
+        _skipped("sign-in", "no active account has this phone number")
+        return None
+    if not user.email:
+        # Same answer to the app as an unknown number (nobody can test numbers), but say why here.
+        current_app.logger.warning("Phone sign-in for user %s, who has no email address yet", user.id)
+    return user.email
 
 
 def approved_email_change(email: str) -> UserChangeRequest | None:
@@ -66,6 +79,13 @@ def approved_phone_change(phone: str) -> UserChangeRequest | None:
 # An unknown phone / email gets no code stored and the same response (the caller shows a decoy code).
 
 
+def _skipped(action: str, reason: str, user: User | None = None) -> None:
+    """The app gets the same answer whether or not a code went out (nobody can probe accounts),
+    so say here, in the server log, why nothing was sent. Never log the address or the code."""
+    who = f" (user {user.id})" if user is not None else ""
+    current_app.logger.warning("No code sent for %s%s: %s", action, who, reason)
+
+
 def send_signin_code(who: str, browser_hash: str | None = None) -> str | None:
     user = active_user(who)
     if user is not None and user.joined_at is not None:
@@ -75,6 +95,10 @@ def send_signin_code(who: str, browser_hash: str | None = None) -> str | None:
             return issue_code(who, "email_change")
     elif approved_phone_change(who) is not None:
         return issue_code(who, "phone_change", browser_hash)
+    if user is None:
+        _skipped("sign-in", "no active account has this email or phone")
+    else:
+        _skipped("sign-in", "this person hasn't joined yet; they must use their invite code first", user)
     return None
 
 
@@ -83,6 +107,14 @@ def send_invite_code(who: str, invite_code: str, browser_hash: str | None = None
     ok = user is not None and user.joined_at is None and user.invite_expires is not None and user.invite_expires > now()
     if verify_secret(user.invite_code_hash if ok else None, invite_code.upper()) and ok:
         return issue_code(who, "invite", browser_hash)
+    if user is None:
+        _skipped("invite", "no active account has this email or phone")
+    elif user.joined_at is not None:
+        _skipped("invite", "this person has already joined; they sign in normally instead", user)
+    elif user.invite_expires is None or user.invite_expires <= now():
+        _skipped("invite", "the invite code has expired; an Admin must make a new one", user)
+    else:
+        _skipped("invite", "the invite code is wrong", user)
     return None
 
 
@@ -186,6 +218,14 @@ def finish_sign_in(who: str, purpose: str) -> dict:
         return {"token": token, "body": {**signin_body(user, session), "pinSetupRequired": True}}
 
     # Normal sign-in
+    if not user.roles:
+        # Made a Business Owner by an Admin, but no Owner has approved it yet.
+        db.session.commit()
+        raise ApiError(
+            403,
+            "NO_ROLE_YET",
+            "You don't have a role yet. A Business Owner must approve your role first.",
+        )
     working_roles = sorted(user.roles - {"admin"})
     if not working_roles:
         db.session.commit()
@@ -239,6 +279,7 @@ def admin_pin_step(who: str, pin: str | None, browser_hash: str | None = None) -
     if pin is None:
         db.session.commit()
         if not is_admin:
+            _skipped("Admin sign-in", "no joined Admin has this email or phone", user)
             return None  # same response as the PIN-setup case; nothing sent
         raise ApiError(400, "VALIDATION", "Enter your PIN.", {"fields": [{"field": "pin", "problem": "required"}]})
     if is_admin and user.pin_locked_until and user.pin_locked_until > now():
