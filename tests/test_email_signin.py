@@ -325,8 +325,13 @@ def test_resend_payload_has_text_and_escaped_html():
 
 
 class FakeResponse:
-    def __init__(self, status):
+    def __init__(self, status, body=None):
         self.status_code = status
+        self.body = body if body is not None else {"id": "email_123"}
+        self.text = str(self.body)
+
+    def json(self):
+        return self.body
 
 
 def test_resend_is_called_with_the_key(app, monkeypatch):
@@ -351,3 +356,54 @@ def test_resend_error_raises_so_the_job_retries(app, monkeypatch):
     monkeypatch.setattr(requests, "post", lambda *a, **k: FakeResponse(401))
     with pytest.raises(EmailNotSent):
         deliver("a@b.com", "Subject", "Body", RS)
+
+
+@pytest.fixture
+def logs(app, caplog):
+    """The app's logging setup replaces the root handlers, and the migrations' logging config
+    disables existing loggers, so turn ours back on and hook pytest's capture back in."""
+    import logging
+
+    for name in ("app", "app.mailer"):
+        logging.getLogger(name).disabled = False
+    root = logging.getLogger()
+    root.addHandler(caplog.handler)
+    level = root.level
+    root.setLevel(logging.INFO)
+    yield caplog
+    root.removeHandler(caplog.handler)
+    root.setLevel(level)
+
+
+def test_resend_success_and_failure_are_logged_with_resends_reason(app, monkeypatch, logs):
+    import requests
+
+    caplog = logs
+    monkeypatch.setattr(requests, "post", lambda *a, **k: FakeResponse(200))
+    deliver("a@b.com", "Subject", "Body", RS)
+    assert "email_sent provider=resend id=email_123" in caplog.text
+    refusal = {"statusCode": 403, "message": "You can only send testing emails to your own email address"}
+    monkeypatch.setattr(requests, "post", lambda *a, **k: FakeResponse(403, refusal))
+    with pytest.raises(EmailNotSent):
+        deliver("a@b.com", "Subject", "Body", RS)
+    assert "status=403 error=You can only send testing emails" in caplog.text
+    assert "a@b.com" not in caplog.text
+
+
+def test_server_log_says_why_no_code_was_sent(app, client, seeded, logs):
+    caplog = logs
+    post(client, "/auth/otp/send", {"email": "nobody@example.com"})
+    assert "No code sent for sign-in: no active account" in caplog.text
+    post(client, "/auth/invite", {"email": UMAR_EMAIL, "inviteCode": "ABC123"})
+    assert "No code sent for invite" in caplog.text and "already joined" in caplog.text
+    assert "nobody@example.com" not in caplog.text and UMAR_EMAIL not in caplog.text
+    assert outbox(app) == []
+
+
+def test_email_check_command_explains_the_setup(app, seeded):
+    r = app.test_cli_runner().invoke(args=["email-check", UMAR_EMAIL, "--send"])
+    assert r.exit_code == 0, r.output
+    assert "EMAIL_PROVIDER = console" in r.output and "has joined" in r.output
+    assert [to for to, _, _ in outbox(app)] == [UMAR_EMAIL]
+    r = app.test_cli_runner().invoke(args=["email-check", "nobody@example.com"])
+    assert "nobody active has nobody@example.com" in r.output

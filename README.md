@@ -33,6 +33,11 @@ server log instead, and the code in `OTP_DEV_CODE` also works. The demo people f
 in with `<first name>@kadabu.test` (for example `umar@kadabu.test`, the Owner). The app refuses to
 start in staging or production if `OTP_DEV_CODE` is set.
 
+If a sign-in email doesn't arrive, run `flask email-check you@example.com --send`. It shows the email
+settings, what state that person's account is in, and sends a test email straight through Resend. The
+app answers "sent" even when nothing was sent (so nobody can test which addresses are on the team);
+the server log has a "No code sent for ..." line saying why.
+
 The older WhatsApp and SMS sign-in code is still in the repository but switched off.
 
 The API for the frontend is described in `docs/API.md` (guide and every endpoint) and

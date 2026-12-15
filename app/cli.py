@@ -73,6 +73,46 @@ def register_cli(app) -> None:
         db.session.commit()
         click.echo(f"{u.name} now signs in with {address}.")
 
+    @app.cli.command("email-check")
+    @click.argument("email")
+    @click.option("--send", is_flag=True, help="Also send a test email to this address, right now.")
+    def email_check(email: str, send: bool):
+        """Find out why a sign-in email doesn't arrive.
+
+        flask email-check you@example.com --send
+        """
+        cfg = current_app.config
+        address = normalise_email(email)
+        key = cfg.get("RESEND_API_KEY") or ""
+        click.echo(f"SIGNIN_CHANNEL = {cfg.get('SIGNIN_CHANNEL')}   (must be email)")
+        click.echo(f"EMAIL_PROVIDER = {cfg.get('EMAIL_PROVIDER')}   (must be resend to really send)")
+        click.echo(f"EMAIL_FROM     = {cfg.get('EMAIL_FROM')}")
+        click.echo(f"RESEND_API_KEY = {(key[:6] + '...') if key else '(empty)'}")
+        if cfg.get("REDIS_URL"):
+            click.echo("REDIS_URL is set: emails go to a queue and only `rq worker email` sends them.")
+            click.echo("  On your own computer, leave REDIS_URL empty so emails are sent straight away.")
+
+        u = db.session.query(User).filter(User.email == address, User.removed_at.is_(None)).one_or_none()
+        now = datetime.now(UTC)
+        if u is None:
+            click.echo(f"Account: nobody active has {address}. Sign-in and invite send nothing for it.")
+        elif u.joined_at is not None:
+            click.echo(f"Account: {u.name} has joined. Use normal sign-in (not the invite screen).")
+        elif u.invite_expires is None or u.invite_expires <= now:
+            click.echo(f"Account: {u.name} hasn't joined and their invite has expired. Make a new invite code.")
+        else:
+            click.echo(f"Account: {u.name} hasn't joined. Use the invite screen with their invite code.")
+
+        if send:
+            from .mailer import EmailNotSent, deliver
+
+            try:
+                deliver(address, "Kadabu test email", "This is a test email from your Kadabu server.", dict(cfg))
+            except EmailNotSent as e:
+                raise click.ClickException(f"Not sent. {e}. The warning line above gives Resend's reason.") from e
+            if cfg.get("EMAIL_PROVIDER") == "resend":
+                click.echo("Resend accepted the test email. Check the inbox and spam, and Resend's Emails page.")
+
     from .services.stock_cli import register_stock_cli
 
     register_stock_cli(app)

@@ -51,6 +51,8 @@ def send_email(to: str, subject: str, text: str) -> None:
             q = Queue("email", connection=redis.Redis.from_url(url, socket_timeout=2))
             # Short retry window: a sign-in code is useless after 10 minutes.
             q.enqueue("app.jobs.mail.deliver", to, subject, text, retry=Retry(max=2, interval=[10, 30]), ttl=240)
+            # Only an RQ worker (`rq worker email`) sends it from here; without one it waits in Redis.
+            log.info("email_queued queue=email (sent by the RQ worker)")
             return
         except Exception:  # noqa: BLE001
             log.warning("email_queue_unavailable_sending_directly")
@@ -64,6 +66,7 @@ def deliver(to: str, subject: str, text: str, config: dict) -> None:
             current_app.extensions.setdefault("email_outbox", []).append((to, subject, text))
         else:
             print(f"[Email to {to}] {subject}\n{text}", flush=True)  # development only; refused elsewhere
+            log.info("email_printed provider=console (set EMAIL_PROVIDER=resend to really send)")
         return
     if provider == "resend":
         _resend(to, subject, text, config)
@@ -93,6 +96,20 @@ def _resend(to: str, subject: str, text: str, config: dict) -> None:
         timeout=10,
     )
     if resp.status_code >= 300:
-        # Never log the address or the message (it holds the code); the status is enough to debug.
-        log.warning("resend_send_failed status=%s", resp.status_code)
+        # Never log the address or the message (it holds the code). Resend's error says why
+        # (bad key, unverified sender domain, test sender used for someone else's address, ...).
+        log.warning("resend_send_failed status=%s error=%s", resp.status_code, _resend_error(resp))
         raise EmailNotSent(f"Resend answered {resp.status_code}")
+    try:
+        email_id = resp.json().get("id")
+    except ValueError:
+        email_id = None
+    log.info("email_sent provider=resend id=%s", email_id)
+
+
+def _resend_error(resp) -> str:
+    try:
+        body = resp.json()
+        return str(body.get("message") or body)[:300]
+    except ValueError:
+        return resp.text[:300]
