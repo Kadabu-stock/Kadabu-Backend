@@ -248,6 +248,7 @@ dotted path into the body.
 | 403 | `ROLE_REQUIRED` | No role chosen yet | Show the role picker |
 | 403 | `PIN_REQUIRED` | This needs a PIN (or the Admin PIN again after 12 hours) | Ask for the PIN and resend |
 | 403 | `ADMIN_SIGNIN_REQUIRED` | Admin-only person on normal sign-in, or no Admin PIN set | Send to Admin sign-in |
+| 403 | `NO_ROLE_YET` | Signed in with a code but has no role yet (Business Owner role waiting for an Owner's approval) | Show the message |
 | 403 | `NOT_YOUR_DECISION` | Someone else must decide (you placed, counted or asked for it) | Hide the action |
 | 404 | `NOT_FOUND` | No such record, or not visible to you | Show "not found" |
 | 409 | `STALE_STATE` | The record changed since you loaded it | Reload it and let them try again |

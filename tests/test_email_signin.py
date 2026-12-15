@@ -407,3 +407,32 @@ def test_email_check_command_explains_the_setup(app, seeded):
     assert [to for to, _, _ in outbox(app)] == [UMAR_EMAIL]
     r = app.test_cli_runner().invoke(args=["email-check", "nobody@example.com"])
     assert "nobody active has nobody@example.com" in r.output
+
+
+def test_owner_waiting_for_approval_is_told_so_and_make_owner_fixes_it(app, seeded):
+    from app.models import UserChangeRequest
+
+    admin = admin_sign_in(app, MUSA)
+    r = admin.post(
+        API + "/users",
+        json={"name": "New Owner", "phone": "+2348030009999", "email": "new.owner@kadabu.test", "roles": ["owner"]},
+        headers=ORIGIN,
+    )
+    assert r.status_code in (200, 201), r.json
+    invite = r.json["inviteCode"]
+    c = app.test_client()
+    assert post(c, "/auth/invite", {"email": "new.owner@kadabu.test", "inviteCode": invite}).status_code == 200
+    r = post(c, "/auth/otp/verify", {"email": "new.owner@kadabu.test", "code": last_code(app, "new.owner@kadabu.test")})
+    assert r.status_code == 403 and r.json["error"]["code"] == "NO_ROLE_YET"
+
+    out = app.test_cli_runner().invoke(args=["email-check", "new.owner@kadabu.test"]).output
+    assert "has no role yet" in out and "flask make-owner" in out
+    out = app.test_cli_runner().invoke(args=["make-owner", "new.owner@kadabu.test"]).output
+    assert "is now a Business Owner" in out
+    db.session.expire_all()
+    req = db.session.execute(select(UserChangeRequest).where(UserChangeRequest.kind == "grant_owner")).scalar_one()
+    assert req.status == "applied"
+
+    assert post(c, "/auth/otp/send", {"email": "new.owner@kadabu.test"}).status_code == 200
+    r = post(c, "/auth/otp/verify", {"email": "new.owner@kadabu.test", "code": last_code(app, "new.owner@kadabu.test")})
+    assert r.status_code == 200 and r.json["activeRole"] == "owner"

@@ -73,6 +73,36 @@ def register_cli(app) -> None:
         db.session.commit()
         click.echo(f"{u.name} now signs in with {address}.")
 
+    @app.cli.command("make-owner")
+    @click.argument("email")
+    def make_owner(email: str):
+        """Make someone a Business Owner from the server (for example the first Owner on a new database).
+
+        flask make-owner owner@example.com
+        In the app, an Admin can only ask for the Owner role; an existing Owner must approve it.
+        """
+        from .models import UserChangeRequest
+        from .services.audit import audit
+
+        address = normalise_email(email)
+        u = db.session.query(User).filter(User.email == address, User.removed_at.is_(None)).one_or_none()
+        if u is None:
+            raise click.ClickException(f"Nobody active has {address}.")
+        if u.has_role("owner"):
+            raise click.ClickException(f"{u.name} is already a Business Owner.")
+        u.role_rows.append(UserRole(role="owner"))
+        t = datetime.now(UTC)
+        pending = db.session.query(UserChangeRequest).filter(
+            UserChangeRequest.user_id == u.id,
+            UserChangeRequest.kind == "grant_owner",
+            UserChangeRequest.status == "pending",
+        )
+        for req in pending:
+            req.status, req.decided_at, req.applied_at = "applied", t, t
+        audit("user.owner.granted_from_server", "user", u.id)
+        db.session.commit()
+        click.echo(f"{u.name} is now a Business Owner and can sign in normally.")
+
     @app.cli.command("email-check")
     @click.argument("email")
     @click.option("--send", is_flag=True, help="Also send a test email to this address, right now.")
@@ -96,6 +126,9 @@ def register_cli(app) -> None:
         now = datetime.now(UTC)
         if u is None:
             click.echo(f"Account: nobody active has {address}. Sign-in and invite send nothing for it.")
+        elif not u.roles:
+            click.echo(f"Account: {u.name} has no role yet (a Business Owner role waits for an Owner's approval).")
+            click.echo(f"  Give it from the server with: flask make-owner {address}")
         elif u.joined_at is not None:
             click.echo(f"Account: {u.name} has joined. Use normal sign-in (not the invite screen).")
         elif u.invite_expires is None or u.invite_expires <= now:

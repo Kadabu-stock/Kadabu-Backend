@@ -218,6 +218,14 @@ def finish_sign_in(who: str, purpose: str) -> dict:
         return {"token": token, "body": {**signin_body(user, session), "pinSetupRequired": True}}
 
     # Normal sign-in
+    if not user.roles:
+        # Made a Business Owner by an Admin, but no Owner has approved it yet.
+        db.session.commit()
+        raise ApiError(
+            403,
+            "NO_ROLE_YET",
+            "You don't have a role yet. A Business Owner must approve your role first.",
+        )
     working_roles = sorted(user.roles - {"admin"})
     if not working_roles:
         db.session.commit()
