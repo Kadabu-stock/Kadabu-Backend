@@ -38,6 +38,9 @@ settings, what state that person's account is in, and sends a test email straigh
 app answers "sent" even when nothing was sent (so nobody can test which addresses are on the team);
 the server log has a "No code sent for ..." line saying why.
 
+Giving someone the Business Owner role in the app only asks for it: an existing Owner must approve.
+On a new database with no Owner yet, invite the person, then run `flask make-owner them@example.com`.
+
 The older WhatsApp and SMS sign-in code is still in the repository but switched off.
 
 The API for the frontend is described in `docs/API.md` (guide and every endpoint) and
