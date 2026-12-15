@@ -15,4 +15,4 @@ python-dotenv==1.2.4
 boto3==1.44.20
 pywebpush==2.5.0
 requests==2.34.2
-apig-wsgi==2.21.0
+apig-wsgi==2.20.0

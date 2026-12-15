@@ -8,3 +8,5 @@ venv/
 .vscode/
 .neon
 node_modules/
+.aws-sam/
+samconfig.toml
