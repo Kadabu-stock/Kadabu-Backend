@@ -7,6 +7,7 @@ or their phone (the older SMS / WhatsApp channels, kept but not used).
 
 from datetime import timedelta
 
+from flask import current_app
 from sqlalchemy import select
 
 from ..errors import ApiError
@@ -31,6 +32,17 @@ def active_user(who: str, lock: bool = False) -> User | None:
 
 
 active_user_by_phone = active_user  # older name
+
+
+def email_for_phone(phone: str) -> str | None:
+    """Email sign-in by phone number: the email address of the person with this phone, if any."""
+    user = active_user(phone)
+    if user is None:
+        return None
+    if not user.email:
+        # Same answer to the app as an unknown number (nobody can test numbers), but say why here.
+        current_app.logger.warning("Phone sign-in for user %s, who has no email address yet", user.id)
+    return user.email
 
 
 def approved_email_change(email: str) -> UserChangeRequest | None:

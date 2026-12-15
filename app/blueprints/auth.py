@@ -14,7 +14,7 @@ from ..errors import ApiError
 from ..extensions import client_ip, db, limiter
 from ..mailer import EmailError, normalise_email
 from ..phones import PhoneError, normalise_phone
-from ..schemas.base import HasEmail, HasPhone, Strict, parse
+from ..schemas.base import HasEmailOrPhone, HasPhone, Strict, parse
 
 bp = Blueprint("auth", __name__)
 
@@ -31,8 +31,13 @@ def phone_key() -> str:
     body = body if isinstance(body, dict) else {}
     if channel() == "email":
         try:
+            if body.get("email") is None and body.get("phone") is not None:
+                # Signing in by phone: count against the account's email, so switching between
+                # typing the phone and the email doesn't double the allowance.
+                phone = normalise_phone(body.get("phone"))
+                return "email:" + (service.email_for_phone(phone) or "phone:" + phone)
             return "email:" + normalise_email(body.get("email"))
-        except EmailError:
+        except (EmailError, PhoneError):
             return "email:invalid"
     try:
         return "phone:" + normalise_phone(body.get("phone"))
@@ -79,8 +84,8 @@ def code_answer(start, extra: dict | None = None):
     return resp
 
 
-# Request bodies. With SIGNIN_CHANNEL=email (in use) people identify themselves with `email`;
-# the older phone channels use `phone`.
+# Request bodies. With SIGNIN_CHANNEL=email (in use) people identify themselves with `email` or
+# `phone` (the code always goes to the account's email); the older phone channels use `phone`.
 
 
 class SendCode(HasPhone):
@@ -99,27 +104,32 @@ class PinBody(HasPhone):
     pin: Pin | None = None
 
 
-class SendCodeEmail(HasEmail):
+class SendCodeEmail(HasEmailOrPhone):
     pass
 
 
-class VerifyCodeEmail(HasEmail):
+class VerifyCodeEmail(HasEmailOrPhone):
     code: Code
 
 
-class InviteBodyEmail(HasEmail):
+class InviteBodyEmail(HasEmailOrPhone):
     inviteCode: Invite
 
 
-class PinBodyEmail(HasEmail):
+class PinBodyEmail(HasEmailOrPhone):
     pin: Pin | None = None
 
 
 def parse_who(phone_model, email_model):
-    """Parse the body for the channel in use; returns (body, who)."""
+    """Parse the body for the channel in use; returns (body, who).
+
+    Email channel: `who` is the email address typed, or the email on the account whose phone was
+    typed. None when that phone matches nobody (or someone with no email): the caller then gives
+    the same answer as for an unknown address.
+    """
     if channel() == "email":
         body = parse(email_model)
-        return body, body.email
+        return body, body.email or service.email_for_phone(body.phone)
     body = parse(phone_model)
     return body, body.phone
 
@@ -145,7 +155,7 @@ class RoleBody(Strict):
 @limiter.limit("20 per hour", key_func=ip_key)
 def otp_send():
     _, who = parse_who(SendCode, SendCodeEmail)
-    return code_answer(lambda h: service.send_signin_code(who, h))
+    return code_answer(lambda h: who and service.send_signin_code(who, h))
 
 
 @bp.post("/auth/invite")
@@ -153,7 +163,7 @@ def otp_send():
 @limiter.limit("20 per hour", key_func=ip_key)
 def invite():
     body, who = parse_who(InviteBody, InviteBodyEmail)
-    return code_answer(lambda h: service.send_invite_code(who, body.inviteCode, h))
+    return code_answer(lambda h: who and service.send_invite_code(who, body.inviteCode, h))
 
 
 @bp.post("/auth/otp/verify")
@@ -163,6 +173,8 @@ def otp_verify():
         # The code is shown on screen in this mode, so typing it in proves nothing. Never allow it.
         raise ApiError(400, "WRONG_CHANNEL", "Send the code on WhatsApp instead.")
     body, who = parse_who(VerifyCode, VerifyCodeEmail)
+    if who is None:
+        raise ApiError(401, "CODE_EXPIRED", "This code has expired. Ask for a new one.")
     result = service.verify_and_sign_in(who, body.code)
     resp = jsonify(result["body"])
     set_cookie(resp, result["token"])
@@ -192,7 +204,7 @@ def whatsapp_check():
 @limiter.limit("20 per hour", key_func=ip_key)
 def admin_pin():
     body, who = parse_who(PinBody, PinBodyEmail)
-    return code_answer(lambda h: service.admin_pin_step(who, body.pin, h), {"next": "code"})
+    return code_answer(lambda h: who and service.admin_pin_step(who, body.pin, h), {"next": "code"})
 
 
 @bp.post("/auth/admin/pin/set")

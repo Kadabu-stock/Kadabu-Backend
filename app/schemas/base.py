@@ -2,7 +2,7 @@
 from typing import Annotated
 
 from flask import request
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from ..errors import ApiError
 from ..mailer import EmailError, normalise_email
@@ -59,3 +59,32 @@ def parse[M: BaseModel](model: type[M]) -> M:
     if not request.is_json and raw != b"{}":
         raise ApiError(415, "VALIDATION", "Send JSON.")
     return model.model_validate_json(raw, strict=True)
+
+
+class HasEmailOrPhone(Strict):
+    """Sign-in bodies: the person types their email address OR their phone number (exactly one).
+    A phone number is only used to find the account; the code still goes to the account's email."""
+
+    email: Email | None = None
+    phone: Annotated[str, StringConstraints(min_length=4, max_length=30)] | None = None
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str | None) -> str | None:
+        return check_email(v)
+
+    @field_validator("phone")
+    @classmethod
+    def _phone(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        try:
+            return normalise_phone(v)
+        except PhoneError as e:
+            raise ValueError(str(e)) from e
+
+    @model_validator(mode="after")
+    def _one(self):
+        if (self.email is None) == (self.phone is None):
+            raise ValueError("Enter your email address or your phone number.")
+        return self
