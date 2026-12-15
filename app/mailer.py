@@ -1,13 +1,13 @@
 # app/mailer.py
-"""Email through SendGrid: sign-in codes and account-security notices.
+"""Email through Resend: sign-in codes and account-security notices.
 
 Messages go through the RQ queue with retries. If Redis is down, the email is sent directly so
 sign-in keeps working (same pattern as app/sms.py).
 
 EMAIL_PROVIDER:
 - "console": development prints the email in the server log; tests keep it in a list.
-- "sendgrid": SendGrid's v3 Mail Send API with SENDGRID_API_KEY, from EMAIL_FROM (a sender
-  address or domain verified in SendGrid).
+- "resend": Resend's email API with RESEND_API_KEY, from EMAIL_FROM (an address on a domain
+  verified in Resend). Open and click tracking stay off for that domain (Resend's default).
 """
 
 import html
@@ -18,7 +18,7 @@ from flask import current_app
 
 log = logging.getLogger(__name__)
 
-SENDGRID_URL = "https://api.sendgrid.com/v3/mail/send"
+RESEND_URL = "https://api.resend.com/emails"
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -65,37 +65,34 @@ def deliver(to: str, subject: str, text: str, config: dict) -> None:
         else:
             print(f"[Email to {to}] {subject}\n{text}", flush=True)  # development only; refused elsewhere
         return
-    if provider == "sendgrid":
-        _sendgrid(to, subject, text, config)
+    if provider == "resend":
+        _resend(to, subject, text, config)
         return
     raise EmailNotSent(f"Email provider {provider!r} is not supported")
 
 
-def sendgrid_payload(to: str, subject: str, text: str, config: dict) -> dict:
+def resend_payload(to: str, subject: str, text: str, config: dict) -> dict:
     body_html = "<br>".join(html.escape(line) for line in text.splitlines())
+    name = (config.get("EMAIL_FROM_NAME") or "Kadabu").replace('"', "")
     return {
-        "personalizations": [{"to": [{"email": to}]}],
-        "from": {"email": config["EMAIL_FROM"], "name": config.get("EMAIL_FROM_NAME") or "Kadabu"},
+        "from": f'"{name}" <{config["EMAIL_FROM"]}>',
+        "to": [to],
         "subject": subject,
-        "content": [
-            {"type": "text/plain", "value": text},
-            {"type": "text/html", "value": f'<div style="font-family:sans-serif;font-size:15px">{body_html}</div>'},
-        ],
-        # Codes and security notices: no tracking pixels or rewritten links.
-        "tracking_settings": {"click_tracking": {"enable": False}, "open_tracking": {"enable": False}},
+        "text": text,
+        "html": f'<div style="font-family:sans-serif;font-size:15px">{body_html}</div>',
     }
 
 
-def _sendgrid(to: str, subject: str, text: str, config: dict) -> None:
+def _resend(to: str, subject: str, text: str, config: dict) -> None:
     import requests
 
     resp = requests.post(
-        SENDGRID_URL,
-        json=sendgrid_payload(to, subject, text, config),
-        headers={"Authorization": f"Bearer {config['SENDGRID_API_KEY']}"},
+        RESEND_URL,
+        json=resend_payload(to, subject, text, config),
+        headers={"Authorization": f"Bearer {config['RESEND_API_KEY']}", "User-Agent": "kadabu-backend"},
         timeout=10,
     )
     if resp.status_code >= 300:
         # Never log the address or the message (it holds the code); the status is enough to debug.
-        log.warning("sendgrid_send_failed status=%s", resp.status_code)
-        raise EmailNotSent(f"SendGrid answered {resp.status_code}")
+        log.warning("resend_send_failed status=%s", resp.status_code)
+        raise EmailNotSent(f"Resend answered {resp.status_code}")

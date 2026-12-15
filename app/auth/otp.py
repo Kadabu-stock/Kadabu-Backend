@@ -5,7 +5,7 @@ With 4 digits and only per-code limits an attacker gets ~14% per day on any acco
 (audit C1). Now: 1,000,000 codes and at most 10 guesses a day = 0.001% per day.
 
 Ways a code travels (SIGNIN_CHANNEL):
-- "email" (the one in use): we email the code through SendGrid; the person types it in (10 minutes).
+- "email" (the one in use): we email the code through Resend; the person types it in (10 minutes).
   Codes are keyed by the email address.
 - "sms": we text the code; the person types it in (5 minutes). Kept, not used.
 - "whatsapp": the app shows the code; the person sends it FROM their phone to our WhatsApp

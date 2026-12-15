@@ -4,8 +4,8 @@ Plain steps to put Kadabu Central Log on the internet. Do them in order.
 
 ## 0. What still blocks go-live
 
-- **SendGrid.** People sign in with a code emailed to them through SendGrid (section 2a). Until a
-  SendGrid account with a verified sender is set up, nobody can sign in. Every person needs an email
+- **Resend.** People sign in with a code emailed to them through Resend (section 2a). Until a
+  Resend account with a verified domain is set up, nobody can sign in. Every person needs an email
   address on their account.
 - **Phone alerts (Web Push)** are built but have not been tried against a real push service. Test on one
   Android phone and one iPhone (the iPhone needs Kadabu added to the Home Screen first) before telling the team.
@@ -41,9 +41,9 @@ Pieces to rent:
 | `APP_ORIGIN` | `https://app.example.com` (must be https, no trailing slash) |
 | `TRUSTED_PROXIES` | `1` (Caddy sits in front) |
 | `SIGNIN_CHANNEL` | `email` (the default) |
-| `EMAIL_PROVIDER` | `sendgrid` |
-| `SENDGRID_API_KEY` | from SendGrid (section 2a); starts with `SG.` |
-| `EMAIL_FROM` | the sender address you verified in SendGrid, e.g. `no-reply@yourdomain.com` |
+| `EMAIL_PROVIDER` | `resend` |
+| `RESEND_API_KEY` | from Resend (section 2a); starts with `re_` |
+| `EMAIL_FROM` | an address on the domain you verified in Resend, e.g. `no-reply@yourdomain.com` |
 | `EMAIL_FROM_NAME` | `Kadabu` (the name people see) |
 | `STORAGE_BACKEND` | `s3` |
 | `STORAGE_ENDPOINT` | R2: `https://<account>.r2.cloudflarestorage.com`; AWS: leave empty |
@@ -55,24 +55,27 @@ Pieces to rent:
 
 The app checks these at start-up and stops with a clear message if one is wrong.
 
-### 2a. Email sign-in setup with SendGrid (once)
+### 2a. Email sign-in setup with Resend (once)
 
-How it works: the person types their email address, Kadabu emails a 6-digit code through SendGrid,
+How it works: the person types their email address, Kadabu emails a 6-digit code through Resend,
 and they type the code into the app. The code lasts 10 minutes.
 
-Cost: SendGrid's free plan covers a team this size (check current limits on sendgrid.com/pricing).
+Cost: Resend's free plan covers a team this size (check current limits on resend.com/pricing).
 
-1. Create an account at sendgrid.com.
-2. Settings → Sender Authentication. Best: **Authenticate Your Domain** (add the DNS records it shows at
-   your domain registrar), so codes don't land in spam. Quickest: **Verify a Single Sender** with an
-   address you can open. Use that address (or one on the domain) as `EMAIL_FROM`.
-3. Settings → API Keys → Create API Key → **Restricted Access** → turn on only **Mail Send**. Copy the
-   key (shown once) into `SENDGRID_API_KEY`.
+1. Create an account at resend.com.
+2. Domains → **Add Domain**. Use your domain (a subdomain such as `mail.yourdomain.com` is fine) and add
+   the DNS records it shows at your domain registrar. Wait until the domain shows **Verified**, so codes
+   don't land in spam. Leave open and click tracking **off** for this domain (the default). `EMAIL_FROM`
+   must be an address on this domain, e.g. `no-reply@yourdomain.com`; the address doesn't need a real inbox.
+   (Resend's test sender `onboarding@resend.dev` only delivers to your own account email, so it can't be
+   used for the team.)
+3. API Keys → **Create API Key** → permission **Sending access**, limited to your domain. Copy the key
+   (shown once) into `RESEND_API_KEY`.
 4. Give everyone an email address: `flask create-admin "Full Name" "0803 000 0000" you@example.com`
    for the first Admin, then Admins add each person's email in the app. For people added before
    email sign-in, run `flask set-email "0803 000 0000" person@example.com` on the server.
 5. Test: sign in on a phone with your email; the code should arrive within a minute. If it doesn't,
-   look at SendGrid → Activity, and the worker's log.
+   look at Resend → Emails (or Logs), and the worker's log.
 
 The older WhatsApp sign-in (`SIGNIN_CHANNEL=whatsapp`) is still in the code but switched off; its
 webhook answers 404.
