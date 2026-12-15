@@ -14,4 +14,9 @@ README.md
 requirements-dev.txt
 template.yaml
 samconfig.toml
+node_modules/
+neon.ts
+.neon
+package.json
+package-lock.json
 

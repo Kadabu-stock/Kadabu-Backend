@@ -91,9 +91,12 @@ def run_migrations_online():
     if conf_args.get("process_revision_directives") is None:
         conf_args["process_revision_directives"] = process_revision_directives
 
-    # Migrations run as a separate database user that owns the schema; the app's
-    # own user has no DDL rights (see scripts/db_roles.sql).
-    migrate_url = os.environ.get("DATABASE_MIGRATE_URL")
+    # Migrations use a direct (non-pooled) connection: prefer Neon's DATABASE_URL_UNPOOLED
+    # when present, otherwise DATABASE_MIGRATE_URL (see scripts/db_roles.sql).
+    from app.config import normalise_db_url
+
+    raw_migrate_url = os.environ.get("DATABASE_URL_UNPOOLED") or os.environ.get("DATABASE_MIGRATE_URL")
+    migrate_url = normalise_db_url(raw_migrate_url) if raw_migrate_url else None
     connectable = create_engine(migrate_url) if migrate_url else get_engine()
 
     with connectable.connect() as connection:

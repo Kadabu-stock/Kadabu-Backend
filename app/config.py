@@ -15,6 +15,15 @@ def _bool(value: str | None) -> bool:
     return (value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def normalise_db_url(url: str) -> str:
+    """Ensure SQLAlchemy uses the installed psycopg (v3) driver for standard postgres:// / postgresql:// URLs."""
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://") :]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://") :]
+    return url
+
+
 class Config:
     def __init__(self, overrides: dict | None = None):
         env = dict(os.environ)
@@ -23,7 +32,7 @@ class Config:
         self.APP_ENV = env.get("APP_ENV", "development").lower()  # development | test | staging | production
         self.SERVERLESS = _bool(env.get("SERVERLESS_MODE")) or bool(env.get("AWS_LAMBDA_FUNCTION_NAME"))
         self.SECRET_KEY = env.get("SECRET_KEY", "")
-        self.SQLALCHEMY_DATABASE_URI = env.get("DATABASE_URL", "")
+        self.SQLALCHEMY_DATABASE_URI = normalise_db_url(env.get("DATABASE_URL", ""))
         self.REDIS_URL = env.get("REDIS_URL", "")
         self.APP_ORIGIN = env.get("APP_ORIGIN", "http://localhost:5173")
         self.OTP_DEV_CODE = env.get("OTP_DEV_CODE") or None
@@ -60,11 +69,17 @@ class Config:
         self.SESSION_COOKIE_NAME = "kadabu_session"
         self.SESSION_COOKIE_SECURE = self.APP_ENV in {"staging", "production"}
         self.MAX_CONTENT_LENGTH = 256 * 1024  # JSON bodies only; photos go straight to storage
-        self.SQLALCHEMY_ENGINE_OPTIONS = {
-            "pool_pre_ping": True,
+        is_pooled = "-pooler" in self.SQLALCHEMY_DATABASE_URI
+        engine_opts: dict = {"pool_pre_ping": True}
+        if not is_pooled:
             # A stuck query or lock must not hold a worker forever (audit L11, H6).
-            "connect_args": {"options": "-c statement_timeout=15000 -c lock_timeout=5000"},
-        }
+            # Neon's PgBouncer (-pooler) rejects arbitrary startup `options` parameters.
+            engine_opts["connect_args"] = {"options": "-c statement_timeout=15000 -c lock_timeout=5000"}
+        if self.SERVERLESS and is_pooled:
+            from sqlalchemy.pool import NullPool
+
+            engine_opts["poolclass"] = NullPool
+        self.SQLALCHEMY_ENGINE_OPTIONS = engine_opts
         self.RATELIMIT_STORAGE_URI = self.REDIS_URL or "memory://"
         self.RATELIMIT_STRATEGY = "fixed-window"
         self.RATELIMIT_HEADERS_ENABLED = True
