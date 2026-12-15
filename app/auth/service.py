@@ -1,5 +1,9 @@
 # app/auth/service.py
-"""Sign-in flows. Responses never reveal whether a phone belongs to anyone."""
+"""Sign-in flows. Responses never reveal whether a phone or email address belongs to anyone.
+
+`who` is how the person signs in: their email address (SIGNIN_CHANNEL=email, the one in use)
+or their phone (the older SMS / WhatsApp channels, kept but not used).
+"""
 
 from datetime import timedelta
 
@@ -18,11 +22,28 @@ PIN_LOCK_TRIES = 20  # per account; per phone+IP the rate limiter allows 5 per 1
 PIN_LOCK_MINUTES = 60
 
 
-def active_user_by_phone(phone: str, lock: bool = False) -> User | None:
-    q = select(User).where(User.phone == phone, User.removed_at.is_(None))
+def active_user(who: str, lock: bool = False) -> User | None:
+    col = User.email if "@" in who else User.phone
+    q = select(User).where(col == who, User.removed_at.is_(None))
     if lock:
         q = q.with_for_update()
     return db.session.execute(q).scalar_one_or_none()
+
+
+active_user_by_phone = active_user  # older name
+
+
+def approved_email_change(email: str) -> UserChangeRequest | None:
+    return db.session.execute(
+        select(UserChangeRequest)
+        .where(
+            UserChangeRequest.kind == "email",
+            UserChangeRequest.new_email == email,
+            UserChangeRequest.status == "approved",
+        )
+        .order_by(UserChangeRequest.created_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
 
 
 def approved_phone_change(phone: str) -> UserChangeRequest | None:
@@ -42,30 +63,33 @@ def approved_phone_change(phone: str) -> UserChangeRequest | None:
 
 
 # Each "send" returns the code only on the WhatsApp channel (shown in the app), else None.
-# An unknown phone gets no code stored and the same response (the caller shows a decoy code).
+# An unknown phone / email gets no code stored and the same response (the caller shows a decoy code).
 
 
-def send_signin_code(phone: str, browser_hash: str | None = None) -> str | None:
-    user = active_user_by_phone(phone)
+def send_signin_code(who: str, browser_hash: str | None = None) -> str | None:
+    user = active_user(who)
     if user is not None and user.joined_at is not None:
-        return issue_code(phone, "signin", browser_hash)
-    if approved_phone_change(phone) is not None:
-        return issue_code(phone, "phone_change", browser_hash)
+        return issue_code(who, "signin", browser_hash)
+    if "@" in who:
+        if approved_email_change(who) is not None:
+            return issue_code(who, "email_change")
+    elif approved_phone_change(who) is not None:
+        return issue_code(who, "phone_change", browser_hash)
     return None
 
 
-def send_invite_code(phone: str, invite_code: str, browser_hash: str | None = None) -> str | None:
-    user = active_user_by_phone(phone)
+def send_invite_code(who: str, invite_code: str, browser_hash: str | None = None) -> str | None:
+    user = active_user(who)
     ok = user is not None and user.joined_at is None and user.invite_expires is not None and user.invite_expires > now()
     if verify_secret(user.invite_code_hash if ok else None, invite_code.upper()) and ok:
-        return issue_code(phone, "invite", browser_hash)
+        return issue_code(who, "invite", browser_hash)
     return None
 
 
-def verify_and_sign_in(phone: str, code: str) -> dict:
-    """SMS channel: the person typed the code we texted."""
-    otp = verify_code(phone, code)
-    return finish_sign_in(phone, otp.purpose)
+def verify_and_sign_in(who: str, code: str) -> dict:
+    """Email or SMS channel: the person typed the code we sent."""
+    otp = verify_code(who, code)
+    return finish_sign_in(who, otp.purpose)
 
 
 def finish_whatsapp_sign_in(browser_hash: str) -> dict | None:
@@ -76,10 +100,33 @@ def finish_whatsapp_sign_in(browser_hash: str) -> dict | None:
     return finish_sign_in(otp.phone, otp.purpose)
 
 
-def finish_sign_in(phone: str, purpose: str) -> dict:
-    """The phone is proven (typed SMS code or WhatsApp message). Start the right kind of session."""
+def finish_sign_in(who: str, purpose: str) -> dict:
+    """The phone or email is proven (typed code, or WhatsApp message). Start the right kind of session."""
+    phone = who  # the phone_change branch below only runs on the phone channels
 
-    if purpose == "phone_change":
+    if purpose == "email_change":
+        req = approved_email_change(who)
+        if req is None:
+            db.session.commit()
+            raise ApiError(401, "CODE_EXPIRED", "This code has expired. Ask for a new one.")
+        if active_user(who) is not None:
+            req.status = "cancelled"
+            db.session.commit()
+            raise ApiError(409, "EMAIL_TAKEN", "Someone else already uses this email address.")
+        user = db.session.get(User, req.user_id, with_for_update=True)
+        old_email = user.email
+        user.email = who
+        req.status = "applied"
+        req.applied_at = now()
+        revoke_all_sessions(user.id)
+        audit("user.email.applied", "user", user.id, {"old": _mask(old_email), "new": _mask(who)}, actor=user)
+        org = user.organisation_id
+        recipients = active_users_with_role("owner", org) + active_users_with_role("admin", org)
+        notify(
+            recipients, "info", f"{user.name}'s email address was changed.", actor_id=user.id, subject_user_id=user.id
+        )
+        purpose = "signin"
+    elif purpose == "phone_change":
         req = approved_phone_change(phone)
         if req is None:
             db.session.commit()
@@ -102,7 +149,7 @@ def finish_sign_in(phone: str, purpose: str) -> dict:
         )
         purpose = "signin"
     else:
-        user = active_user_by_phone(phone, lock=True)
+        user = active_user(who, lock=True)
         if user is None:
             db.session.commit()
             raise ApiError(401, "CODE_EXPIRED", "This code has expired. Ask for a new one.")
@@ -150,6 +197,14 @@ def finish_sign_in(phone: str, purpose: str) -> dict:
     return {"token": token, "body": signin_body(user, session)}
 
 
+def _mask(email: str | None) -> str | None:
+    """For the audit log: enough to recognise an address, not the whole of it."""
+    if not email:
+        return None
+    name, _, domain = email.partition("@")
+    return f"{name[:2]}***@{domain}"
+
+
 def signin_body(user: User, session: Session) -> dict:
     choices = sorted(user.roles - {"admin"})
     return {
@@ -166,20 +221,21 @@ def user_public(user: User) -> dict:
         "organisation": {"id": str(org.id), "name": org.name},
         "name": user.name,
         "phone": user.phone,
+        "email": user.email,
         "roles": sorted(user.roles),
         "warehouseId": str(user.warehouse_id) if user.warehouse_id else None,
     }
 
 
-# ---- Admin sign-in: PIN, then SMS code. PIN is set only after the SMS step (audit H2). ----
+# ---- Admin sign-in: PIN, then a code. PIN is set only after the code step (audit H2). ----
 
 
-def admin_pin_step(phone: str, pin: str | None, browser_hash: str | None = None) -> str | None:
-    user = active_user_by_phone(phone, lock=True)
+def admin_pin_step(who: str, pin: str | None, browser_hash: str | None = None) -> str | None:
+    user = active_user(who, lock=True)
     is_admin = user is not None and user.joined_at is not None and user.has_role("admin")
     if is_admin and user.pin_hash is None:
         db.session.commit()
-        return issue_code(phone, "admin_setup", browser_hash)
+        return issue_code(who, "admin_setup", browser_hash)
     if pin is None:
         db.session.commit()
         if not is_admin:
@@ -195,7 +251,7 @@ def admin_pin_step(phone: str, pin: str | None, browser_hash: str | None = None)
         raise ApiError(401, "PIN_WRONG", "That PIN is wrong.")
     user.pin_failed = 0
     db.session.commit()
-    return issue_code(phone, "admin", browser_hash)
+    return issue_code(who, "admin", browser_hash)
 
 
 def register_pin_failure(user: User) -> None:

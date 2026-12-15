@@ -8,12 +8,13 @@ from .. import whatsapp
 from ..auth import service
 from ..auth.hashing import new_numeric_code, new_session_token, token_digest
 from ..auth.middleware import requires, signed_in
-from ..auth.otp import WHATSAPP_MINUTES, channel
+from ..auth.otp import WHATSAPP_MINUTES, channel, code_minutes
 from ..auth.sessions import clear_cookie, revoke_session, set_cookie
 from ..errors import ApiError
 from ..extensions import client_ip, db, limiter
+from ..mailer import EmailError, normalise_email
 from ..phones import PhoneError, normalise_phone
-from ..schemas.base import HasPhone, Strict, parse
+from ..schemas.base import HasEmail, HasPhone, Strict, parse
 
 bp = Blueprint("auth", __name__)
 
@@ -24,11 +25,17 @@ Role = Literal["admin", "owner", "po", "manager", "pos"]
 
 
 def phone_key() -> str:
-    """Rate-limit key: the normalised phone in the body (per-phone limits are the main control, audit H7)."""
+    """Rate-limit key: the normalised email or phone in the body (per-person limits are the main
+    control, audit H7)."""
     body = request.get_json(silent=True) or {}
-    raw = body.get("phone") if isinstance(body, dict) else None
+    body = body if isinstance(body, dict) else {}
+    if channel() == "email":
+        try:
+            return "email:" + normalise_email(body.get("email"))
+        except EmailError:
+            return "email:invalid"
     try:
-        return "phone:" + normalise_phone(raw)
+        return "phone:" + normalise_phone(body.get("phone"))
     except PhoneError:
         return "phone:invalid"
 
@@ -41,20 +48,21 @@ def ip_key() -> str:
     return "ip:" + client_ip()
 
 
-SENT = {"sent": True, "expiresInSeconds": 300}
 WA_COOKIE = "kadabu_wa"
 
 
 def code_answer(start, extra: dict | None = None):
     """Answer a "send me a code" request.
 
-    SMS: the code was texted; answer SENT. WhatsApp: show the code to send, and give this browser a
+    Email / SMS: the code was sent (or, for an unknown address, quietly not); same answer either way.
+    WhatsApp: show the code to send, and give this browser a
     secret cookie so only it can finish. An unknown phone gets a made-up code that is never stored,
     so the answer looks the same (nobody can test which numbers are on the team).
     """
-    if channel() == "sms":
+    if channel() in {"email", "sms"}:
         start(None)
-        return jsonify({**SENT, **(extra or {})})
+        sent = {"sent": True, "channel": channel(), "expiresInSeconds": code_minutes() * 60}
+        return jsonify({**sent, **(extra or {})})
     secret = new_session_token()
     code = start(token_digest(secret)) or new_numeric_code(6)
     seconds = WHATSAPP_MINUTES * 60
@@ -71,6 +79,10 @@ def code_answer(start, extra: dict | None = None):
     return resp
 
 
+# Request bodies. With SIGNIN_CHANNEL=email (in use) people identify themselves with `email`;
+# the older phone channels use `phone`.
+
+
 class SendCode(HasPhone):
     pass
 
@@ -85,6 +97,31 @@ class InviteBody(HasPhone):
 
 class PinBody(HasPhone):
     pin: Pin | None = None
+
+
+class SendCodeEmail(HasEmail):
+    pass
+
+
+class VerifyCodeEmail(HasEmail):
+    code: Code
+
+
+class InviteBodyEmail(HasEmail):
+    inviteCode: Invite
+
+
+class PinBodyEmail(HasEmail):
+    pin: Pin | None = None
+
+
+def parse_who(phone_model, email_model):
+    """Parse the body for the channel in use; returns (body, who)."""
+    if channel() == "email":
+        body = parse(email_model)
+        return body, body.email
+    body = parse(phone_model)
+    return body, body.phone
 
 
 class SetPin(Strict):
@@ -107,16 +144,16 @@ class RoleBody(Strict):
 @limiter.limit("3 per 15 minutes", key_func=phone_key)
 @limiter.limit("20 per hour", key_func=ip_key)
 def otp_send():
-    body = parse(SendCode)
-    return code_answer(lambda h: service.send_signin_code(body.phone, h))
+    _, who = parse_who(SendCode, SendCodeEmail)
+    return code_answer(lambda h: service.send_signin_code(who, h))
 
 
 @bp.post("/auth/invite")
 @limiter.limit("5 per 15 minutes", key_func=phone_key)
 @limiter.limit("20 per hour", key_func=ip_key)
 def invite():
-    body = parse(InviteBody)
-    return code_answer(lambda h: service.send_invite_code(body.phone, body.inviteCode, h))
+    body, who = parse_who(InviteBody, InviteBodyEmail)
+    return code_answer(lambda h: service.send_invite_code(who, body.inviteCode, h))
 
 
 @bp.post("/auth/otp/verify")
@@ -125,8 +162,8 @@ def otp_verify():
     if channel() == "whatsapp":
         # The code is shown on screen in this mode, so typing it in proves nothing. Never allow it.
         raise ApiError(400, "WRONG_CHANNEL", "Send the code on WhatsApp instead.")
-    body = parse(VerifyCode)
-    result = service.verify_and_sign_in(body.phone, body.code)
+    body, who = parse_who(VerifyCode, VerifyCodeEmail)
+    result = service.verify_and_sign_in(who, body.code)
     resp = jsonify(result["body"])
     set_cookie(resp, result["token"])
     return resp
@@ -136,6 +173,8 @@ def otp_verify():
 @limiter.limit("40 per minute", key_func=ip_key)
 def whatsapp_check():
     """The app asks every few seconds: has my WhatsApp message arrived? Signs in once it has."""
+    if channel() != "whatsapp":
+        raise ApiError(404, "NOT_FOUND", "Not found.")
     secret = request.cookies.get(WA_COOKIE)
     if not secret:
         raise ApiError(401, "CODE_EXPIRED", "This code has expired. Ask for a new one.")
@@ -152,8 +191,8 @@ def whatsapp_check():
 @limiter.limit("5 per 15 minutes", key_func=phone_ip_key)
 @limiter.limit("20 per hour", key_func=ip_key)
 def admin_pin():
-    body = parse(PinBody)
-    return code_answer(lambda h: service.admin_pin_step(body.phone, body.pin, h), {"next": "code"})
+    body, who = parse_who(PinBody, PinBodyEmail)
+    return code_answer(lambda h: service.admin_pin_step(who, body.pin, h), {"next": "code"})
 
 
 @bp.post("/auth/admin/pin/set")
