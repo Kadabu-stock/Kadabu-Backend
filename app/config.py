@@ -21,6 +21,7 @@ class Config:
         if overrides:
             env.update({k: v for k, v in overrides.items() if isinstance(v, str)})
         self.APP_ENV = env.get("APP_ENV", "development").lower()  # development | test | staging | production
+        self.SERVERLESS = _bool(env.get("SERVERLESS_MODE")) or bool(env.get("AWS_LAMBDA_FUNCTION_NAME"))
         self.SECRET_KEY = env.get("SECRET_KEY", "")
         self.SQLALCHEMY_DATABASE_URI = env.get("DATABASE_URL", "")
         self.REDIS_URL = env.get("REDIS_URL", "")
@@ -93,7 +94,7 @@ class Config:
         if self.APP_ENV in {"staging", "production"}:
             if len(self.SECRET_KEY) < 32:
                 problems.append("SECRET_KEY must be at least 32 characters")
-            if not self.REDIS_URL:
+            if not self.REDIS_URL and not self.SERVERLESS:
                 problems.append("REDIS_URL is required so rate limits are shared by all workers")
             if not self.APP_ORIGIN.startswith("https://"):
                 problems.append("APP_ORIGIN must be https")
@@ -115,7 +116,9 @@ class Config:
                     problems.append("set both WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID, or neither")
             if self.STORAGE_BACKEND != "s3":
                 problems.append("STORAGE_BACKEND must be s3 outside development and test")
-            elif not (self.STORAGE_BUCKET and self.STORAGE_KEY and self.STORAGE_SECRET):
+            elif not self.STORAGE_BUCKET:
+                problems.append("STORAGE_BUCKET is required")
+            elif not self.SERVERLESS and not (self.STORAGE_KEY and self.STORAGE_SECRET):
                 problems.append("STORAGE_BUCKET, STORAGE_KEY and STORAGE_SECRET are required")
             if not self.RATELIMIT_ENABLED:
                 problems.append("rate limits cannot be disabled outside development and test")

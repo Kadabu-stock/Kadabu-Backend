@@ -1,0 +1,239 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Kadabu Central Log - Serverless Stack:
+  S3 + CloudFront (PWA) + API Gateway HTTP API + Lambda (Flask) + S3 (Photos) + Neon Postgres.
+
+Parameters:
+  DatabaseUrl:
+    Type: String
+    NoEcho: true
+    Description: Neon PostgreSQL connection string (postgresql+psycopg://...)
+  SecretKey:
+    Type: String
+    NoEcho: true
+    MinLength: 32
+    Description: 32+ character random secret key for Flask sessions
+  ResendApiKey:
+    Type: String
+    NoEcho: true
+    Description: Resend API key (starts with re_)
+  EmailFrom:
+    Type: String
+    Description: Verified Resend sender email (e.g. no-reply@yourdomain.com)
+  AppOrigin:
+    Type: String
+    Default: https://placeholder.cloudfront.net
+    Description: Full HTTPS origin of the app (your CloudFront URL or custom domain, no trailing slash)
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+      - arm64
+    Timeout: 29
+    MemorySize: 512
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # 1. Private S3 Bucket for uploaded photos (invoices, receipts, damage photos)
+  # ---------------------------------------------------------------------------
+  PhotosBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins:
+              - !Ref AppOrigin
+            AllowedMethods:
+              - POST
+            AllowedHeaders:
+              - "*"
+            MaxAge: 3000
+
+  # ---------------------------------------------------------------------------
+  # 2. API Gateway HTTP API (v2) — ~70% cheaper than REST API, built-in throttling
+  # ---------------------------------------------------------------------------
+  ApiHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 100
+        ThrottlingRateLimit: 50
+
+  # ---------------------------------------------------------------------------
+  # 3. Flask Backend on AWS Lambda (Event Function, On-Demand, scales to zero)
+  # ---------------------------------------------------------------------------
+  KadabuApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: lambda_handler.handler
+      Description: Kadabu Central Log Flask API
+      Policies:
+        # Least-privilege IAM execution role: Lambda can ONLY read/write objects in PhotosBucket.
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:PutObject
+                - s3:GetObject
+                - s3:DeleteObject
+              Resource: !Sub "${PhotosBucket.Arn}/*"
+            - Effect: Allow
+              Action:
+                - s3:ListBucket
+              Resource: !GetAtt PhotosBucket.Arn
+      Environment:
+        Variables:
+          APP_ENV: production
+          SERVERLESS_MODE: "1"
+          DATABASE_URL: !Ref DatabaseUrl
+          SECRET_KEY: !Ref SecretKey
+          APP_ORIGIN: !Ref AppOrigin
+          TRUSTED_PROXIES: "2"
+          SIGNIN_CHANNEL: email
+          EMAIL_PROVIDER: resend
+          RESEND_API_KEY: !Ref ResendApiKey
+          EMAIL_FROM: !Ref EmailFrom
+          EMAIL_FROM_NAME: Kadabu
+          STORAGE_BACKEND: s3
+          STORAGE_BUCKET: !Ref PhotosBucket
+          DISPLAY_TZ: Africa/Lagos
+      Events:
+        ProxyApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ApiHttpApi
+            Path: /{proxy+}
+            Method: ANY
+        RootApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ApiHttpApi
+            Path: /
+            Method: ANY
+
+  # ---------------------------------------------------------------------------
+  # 4. Private S3 Bucket for the built React PWA (kadabu-web/dist)
+  # ---------------------------------------------------------------------------
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  FrontendOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub "${AWS::StackName}-frontend-oac"
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub "${FrontendBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${AppDistribution}"
+
+  # ---------------------------------------------------------------------------
+  # 5. CloudFront CDN — One HTTPS origin for BOTH the PWA (/*) and API (/api/*)
+  # ---------------------------------------------------------------------------
+  AppDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        DefaultRootObject: index.html
+        Origins:
+          - Id: FrontendS3
+            DomainName: !GetAtt FrontendBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt FrontendOAC.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+          - Id: BackendApi
+            DomainName: !Sub "${ApiHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+            CustomOriginConfig:
+              HTTPSPort: 443
+              OriginProtocolPolicy: https-only
+        DefaultCacheBehavior:
+          TargetOriginId: FrontendS3
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          AllowedMethods: [GET, HEAD, OPTIONS]
+          CachedMethods: [GET, HEAD]
+          # AWS Managed CachingOptimized policy
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+        CacheBehaviors:
+          - PathPattern: /api/*
+            TargetOriginId: BackendApi
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+            CachedMethods: [GET, HEAD]
+            # AWS Managed CachingDisabled policy (never cache API responses)
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            # AWS Managed AllViewerExceptHostHeader policy (forwards cookies, Origin, query strings)
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+          - PathPattern: /health
+            TargetOriginId: BackendApi
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+        # SPA client-side routing: return index.html for React Router paths
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+            ErrorCachingMinTTL: 0
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+            ErrorCachingMinTTL: 0
+
+Outputs:
+  AppUrl:
+    Description: Your live HTTPS PWA + API URL (set this as AppOrigin!)
+    Value: !Sub "https://${AppDistribution.DomainName}"
+  ApiUrl:
+    Description: Direct API Gateway URL
+    Value: !Sub "https://${ApiHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  FrontendBucketName:
+    Description: S3 bucket for kadabu-web/dist
+    Value: !Ref FrontendBucket
+  PhotosBucketName:
+    Description: Private S3 bucket for uploaded photos
+    Value: !Ref PhotosBucket
+  CloudFrontDistributionId:
+    Description: CloudFront distribution ID (for cache invalidation)
+    Value: !Ref AppDistribution

@@ -41,19 +41,21 @@ class MemoryStorage:
 
 
 class S3Storage:
-    def __init__(self, endpoint: str | None, bucket: str, key_id: str, secret: str):
+    def __init__(self, endpoint: str | None, bucket: str, key_id: str | None, secret: str | None):
         import boto3
         from botocore.config import Config as BotoConfig
 
         self.bucket = bucket
-        self.client = boto3.client(
-            "s3",
-            endpoint_url=endpoint or None,
-            aws_access_key_id=key_id,
-            aws_secret_access_key=secret,
-            config=BotoConfig(signature_version="s3v4", retries={"max_attempts": 3}),
-            region_name="auto" if endpoint else None,
-        )
+        kwargs: dict = {
+            "config": BotoConfig(signature_version="s3v4", retries={"max_attempts": 3}),
+        }
+        if endpoint:
+            kwargs["endpoint_url"] = endpoint
+            kwargs["region_name"] = "auto"
+        if key_id and secret:
+            kwargs["aws_access_key_id"] = key_id
+            kwargs["aws_secret_access_key"] = secret
+        self.client = boto3.client("s3", **kwargs)
 
     def presign_upload(self, key: str, mime: str, max_bytes: int) -> dict:
         post = self.client.generate_presigned_post(
