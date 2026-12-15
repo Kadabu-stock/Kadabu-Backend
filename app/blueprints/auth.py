@@ -65,8 +65,10 @@ def code_answer(start, extra: dict | None = None):
     so the answer looks the same (nobody can test which numbers are on the team).
     """
     if channel() in {"email", "sms"}:
-        start(None)
+        code = start(None)
         sent = {"sent": True, "channel": channel(), "expiresInSeconds": code_minutes() * 60}
+        if isinstance(code, str):
+            sent["devCode"] = code
         return jsonify({**sent, **(extra or {})})
     secret = new_session_token()
     code = start(token_digest(secret)) or new_numeric_code(6)

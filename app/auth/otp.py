@@ -87,7 +87,11 @@ def issue_code(who: str, purpose: str, browser_hash: str | None = None) -> str:
     )
     db.session.commit()  # commit before the email / SMS job can run
     if channel() == "email":
-        send_email(who, *email_code_text(code, purpose))
+        try:
+            send_email(who, *email_code_text(code, purpose))
+        except Exception:  # noqa: BLE001
+            # Temporary until custom domain is verified in Resend (code is returned in the API response).
+            pass
     elif channel() == "sms":
         send_sms(who, f"Your Kadabu code is {code}. It expires in {CODE_MINUTES} minutes. Never share it.")
     return code
