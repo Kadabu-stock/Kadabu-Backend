@@ -112,6 +112,15 @@ nothing twice. Using a `clientRef` again for something different gives `409 IDEM
 People sign in with their **email address and a 6-digit code** that the server emails to them
 through Resend. The code lasts 10 minutes. There are no passwords.
 
+**Email or phone.** The sign-in box can take either. Send `{"email": "..."}` when the person typed
+an email address (it has an `@`), or `{"phone": "..."}` when they typed a phone number (any usual
+form: `0803 000 1002`, `+2348030001002`). Send exactly one of the two. A phone number only finds
+the account: the code still goes to that account's **email**, so say "we've emailed you a code"
+either way. Use the same field for `/auth/otp/verify` (either one works for a code asked with the
+other). This works on `/auth/otp/send`, `/auth/otp/verify`, `/auth/invite` and `/auth/admin/pin`.
+Someone with no email address on their account can't sign in by phone: the answer looks the same
+as for an unknown number and no code is sent (the server log says why). An Admin adds the email.
+
 ### Normal sign-in
 
 ```
@@ -121,6 +130,10 @@ through Resend. The code lasts 10 minutes. There are no passwords.
 3. POST /auth/otp/verify  {"email": "umar@kadabu.test", "code": "482913"}
    → 200 + Set-Cookie kadabu_session=…
      {"user": {...}, "activeRole": "owner", "roleChoices": []}
+
+The same with a phone number:
+1. POST /auth/otp/send    {"phone": "0803 000 1002"}      (code emailed to umar@kadabu.test)
+2. POST /auth/otp/verify  {"phone": "0803 000 1002", "code": "482913"}
 ```
 
 - Step 1 answers the same whether or not the address belongs to anyone (and sends nothing to an
@@ -340,9 +353,9 @@ Follow the README. With `flask seed` and `EMAIL_PROVIDER=console`:
 
 For anyone who built against the earlier WhatsApp sign-in:
 
-- The sign-in screens ask for an **email address** instead of a phone number. Every sign-in body
-  uses `email` where it used `phone` (`/auth/otp/send`, `/auth/otp/verify`, `/auth/invite`,
-  `/auth/admin/pin`). Sending `phone` is refused (`400 VALIDATION`).
+- The sign-in screens ask for an **email address or phone number**. Every sign-in body
+  (`/auth/otp/send`, `/auth/otp/verify`, `/auth/invite`, `/auth/admin/pin`) takes `email` or
+  `phone` (exactly one). The code always goes to the account's email address.
 - After "send code", show a box to type the 6-digit code and call `POST /auth/otp/verify`. There
   is no WhatsApp link, no shown code and no polling. `POST /auth/whatsapp/check` answers `404`.
 - The answer to "send code" is `{"sent": true, "channel": "email", "expiresInSeconds": 600}`.
@@ -362,7 +375,7 @@ shortened (`"…"` means more items).
 
 ### `POST /api/v1/auth/otp/send`
 
-**Email me a sign-in code.** Sends a 6-digit code to the email address if it belongs to someone who has joined (or to an email change an Owner approved). The answer is the same for unknown addresses and no email is sent, so the app can't tell who is on the team: always move to the code screen. A new code replaces the previous one. Limits: 3 per email per 15 minutes, 20 per IP per hour.
+**Email me a sign-in code.** Send `email` or `phone` (one). A phone number only finds the account; the code goes to its email, and a phone of nobody (or of someone with no email yet) gets the same answer with nothing sent. Sends a 6-digit code to the email address if it belongs to someone who has joined (or to an email change an Owner approved). The answer is the same for unknown addresses and no email is sent, so the app can't tell who is on the team: always move to the code screen. A new code replaces the previous one. Limits: 3 per email per 15 minutes, 20 per IP per hour.
 
 **Who:** Anyone.
 
@@ -370,7 +383,8 @@ Body:
 
 | Field | Type | Required | Rules |
 | --- | --- | --- | --- |
-| `email` | text | yes | min length 3, max length 254 |
+| `email` | text | one of email / phone | min length 3, max length 254 |
+| `phone` | text | one of email / phone | min length 4, max length 30. Finds the account; the code still goes to its email |
 
 Example request:
 
@@ -428,7 +442,8 @@ Body:
 
 | Field | Type | Required | Rules |
 | --- | --- | --- | --- |
-| `email` | text | yes | min length 3, max length 254 |
+| `email` | text | one of email / phone | min length 3, max length 254 |
+| `phone` | text | one of email / phone | min length 4, max length 30. Finds the account; the code still goes to its email |
 | `code` | text | yes | pattern `^\d{6}$` |
 
 Example request:
@@ -495,7 +510,8 @@ Body:
 
 | Field | Type | Required | Rules |
 | --- | --- | --- | --- |
-| `email` | text | yes | min length 3, max length 254 |
+| `email` | text | one of email / phone | min length 3, max length 254 |
+| `phone` | text | one of email / phone | min length 4, max length 30. Finds the account; the code still goes to its email |
 | `inviteCode` | text | yes | pattern `^[A-Za-z0-9]{6}$` |
 
 Example request:
@@ -528,7 +544,8 @@ Body:
 
 | Field | Type | Required | Rules |
 | --- | --- | --- | --- |
-| `email` | text | yes | min length 3, max length 254 |
+| `email` | text | one of email / phone | min length 3, max length 254 |
+| `phone` | text | one of email / phone | min length 4, max length 30. Finds the account; the code still goes to its email |
 | `pin` | text | no | pattern `^\d{4,6}$` |
 
 Example request:

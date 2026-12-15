@@ -72,8 +72,62 @@ def test_email_is_matched_ignoring_case_and_spaces(app, client, seeded):
 
 def test_bad_email_and_phone_bodies_are_refused(app, client, seeded):
     assert post(client, "/auth/otp/send", {"email": "not-an-email"}).status_code == 400
-    assert post(client, "/auth/otp/send", {"phone": OWNER}).status_code == 400  # phone sign-in is off
+    assert post(client, "/auth/otp/send", {"phone": "12"}).status_code == 400
+    assert post(client, "/auth/otp/send", {}).status_code == 400  # one of email / phone is needed
+    both = post(client, "/auth/otp/send", {"email": UMAR_EMAIL, "phone": OWNER})
+    assert both.status_code == 400 and both.json["error"]["code"] == "VALIDATION"
     assert outbox(app) == []
+
+
+# ---- Signing in by typing the phone number (the code still goes to the email) ----
+
+
+def test_phone_number_signs_in_with_a_code_sent_to_the_accounts_email(app, client, seeded):
+    r = post(client, "/auth/otp/send", {"phone": "0803 000 1002"})
+    assert r.status_code == 200
+    assert r.json == {"sent": True, "channel": "email", "expiresInSeconds": 600}
+    assert [to for to, _, _ in outbox(app)] == [UMAR_EMAIL]
+    code = last_code(app, UMAR_EMAIL)
+    r = post(client, "/auth/otp/verify", {"phone": "+234 803 000 1002", "code": code})
+    assert r.status_code == 200, r.json
+    assert r.json["user"]["email"] == UMAR_EMAIL and r.json["activeRole"] == "owner"
+
+
+def test_code_asked_by_phone_can_be_typed_with_the_email_and_back(app, client, seeded):
+    post(client, "/auth/otp/send", {"phone": OWNER})
+    r = post(client, "/auth/otp/verify", {"email": UMAR_EMAIL, "code": last_code(app, UMAR_EMAIL)})
+    assert r.status_code == 200, r.json
+
+
+def test_unknown_phone_and_phone_without_email_get_the_same_answer_and_no_mail(app, client, seeded):
+    u = user(SANI)
+    u.email = None
+    db.session.commit()
+    known = post(client, "/auth/otp/send", {"phone": OWNER})
+    unknown = post(client, "/auth/otp/send", {"phone": "0803 999 9999"})
+    no_email = post(client, "/auth/otp/send", {"phone": SANI})
+    assert known.json == unknown.json == no_email.json
+    assert [to for to, _, _ in outbox(app)] == [UMAR_EMAIL]
+    r = post(client, "/auth/otp/verify", {"phone": "0803 999 9999", "code": "123456"})
+    assert r.status_code == 401 and r.json["error"]["code"] == "CODE_EXPIRED"
+
+
+def test_send_limit_is_shared_between_phone_and_email(app, seeded):
+    bodies = [{"email": UMAR_EMAIL}, {"phone": OWNER}, {"email": UMAR_EMAIL}, {"phone": "0803 000 1002"}]
+    codes = [post(app.test_client(), "/auth/otp/send", b).status_code for b in bodies]
+    assert codes == [200, 200, 200, 429]
+
+
+def test_invite_and_admin_pin_accept_the_phone_number(app, client, seeded):
+    r = post(client, "/auth/invite", {"phone": FATIMA, "inviteCode": "KD7Q2M"})
+    assert r.status_code == 200 and outbox(app)[-1][0] == FATIMA_EMAIL
+    r = post(client, "/auth/otp/verify", {"phone": FATIMA, "code": last_code(app, FATIMA_EMAIL)})
+    assert r.status_code == 200 and r.json["user"]["name"] == "Fatima Garba"
+    c = app.test_client()
+    r = post(c, "/auth/admin/pin", {"phone": MUSA, "pin": "1234"})
+    assert r.status_code == 200 and r.json["next"] == "code" and outbox(app)[-1][0] == MUSA_EMAIL
+    r = post(c, "/auth/otp/verify", {"phone": MUSA, "code": last_code(app, MUSA_EMAIL)})
+    assert r.status_code == 200 and r.json["activeRole"] == "admin"
 
 
 def test_new_code_replaces_the_old_one(app, client, seeded):

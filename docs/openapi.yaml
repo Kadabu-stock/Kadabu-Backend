@@ -298,8 +298,9 @@ paths:
       tags:
       - Sign-in
       summary: Email me a sign-in code
-      description: 'Sends a 6-digit code to the email address if it belongs to someone who has joined (or to an email change
-        an Owner approved). The answer is the same for unknown addresses and no email is sent, so the app can''t tell who
+      description: 'Send `email` or `phone` (one of them). A phone number only finds the account; the code always goes to
+        that account''s email address. Sends a 6-digit code to the email address if it belongs to someone who has joined (or to an email change
+        an Owner approved). A phone number of nobody on the team, or of someone with no email address yet, gets the same answer and nothing is sent. The answer is the same for unknown addresses and no email is sent, so the app can''t tell who
         is on the team: always move to the code screen. A new code replaces the previous one. Limits: 3 per email per 15 minutes,
         20 per IP per hour.
 
@@ -6623,16 +6624,28 @@ components:
       additionalProperties: false
       properties:
         email:
-          maxLength: 254
-          minLength: 3
+          anyOf:
+          - maxLength: 254
+            minLength: 3
+            type: string
+          - type: 'null'
+          default: null
+          description: The email address. Send this or `phone`, not both.
           title: Email
-          type: string
+        phone:
+          anyOf:
+          - maxLength: 30
+            minLength: 4
+            type: string
+          - type: 'null'
+          default: null
+          description: The phone number (finds the account; the code still goes to its email). Send this or `email`, not both.
+          title: Phone
         inviteCode:
           pattern: ^[A-Za-z0-9]{6}$
           title: Invitecode
           type: string
       required:
-      - email
       - inviteCode
       title: InviteBodyEmail
       type: object
@@ -7132,10 +7145,23 @@ components:
       additionalProperties: false
       properties:
         email:
-          maxLength: 254
-          minLength: 3
+          anyOf:
+          - maxLength: 254
+            minLength: 3
+            type: string
+          - type: 'null'
+          default: null
+          description: The email address. Send this or `phone`, not both.
           title: Email
-          type: string
+        phone:
+          anyOf:
+          - maxLength: 30
+            minLength: 4
+            type: string
+          - type: 'null'
+          default: null
+          description: The phone number (finds the account; the code still goes to its email). Send this or `email`, not both.
+          title: Phone
         pin:
           anyOf:
           - pattern: ^\d{4,6}$
@@ -7143,8 +7169,6 @@ components:
           - type: 'null'
           default: null
           title: Pin
-      required:
-      - email
       title: PinBodyEmail
       type: object
     PlaceOrder:
@@ -7435,12 +7459,23 @@ components:
       additionalProperties: false
       properties:
         email:
-          maxLength: 254
-          minLength: 3
+          anyOf:
+          - maxLength: 254
+            minLength: 3
+            type: string
+          - type: 'null'
+          default: null
+          description: The email address. Send this or `phone`, not both.
           title: Email
-          type: string
-      required:
-      - email
+        phone:
+          anyOf:
+          - maxLength: 30
+            minLength: 4
+            type: string
+          - type: 'null'
+          default: null
+          description: The phone number (finds the account; the code still goes to its email). Send this or `email`, not both.
+          title: Phone
       title: SendCodeEmail
       type: object
     SetPin:
@@ -7809,16 +7844,28 @@ components:
       additionalProperties: false
       properties:
         email:
-          maxLength: 254
-          minLength: 3
+          anyOf:
+          - maxLength: 254
+            minLength: 3
+            type: string
+          - type: 'null'
+          default: null
+          description: The email address. Send this or `phone`, not both.
           title: Email
-          type: string
+        phone:
+          anyOf:
+          - maxLength: 30
+            minLength: 4
+            type: string
+          - type: 'null'
+          default: null
+          description: The phone number (finds the account; the code still goes to its email). Send this or `email`, not both.
+          title: Phone
         code:
           pattern: ^\d{6}$
           title: Code
           type: string
       required:
-      - email
       - code
       title: VerifyCodeEmail
       type: object
