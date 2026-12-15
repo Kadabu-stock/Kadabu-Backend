@@ -1,0 +1,67 @@
+name: Deploy Kadabu Backend
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-kadabu-backend
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies for migrations
+        run: pip install -r requirements.txt
+
+      - name: Run database migrations on Neon (direct connection)
+        env:
+          APP_ENV: development
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
+        run: flask db upgrade
+
+      - name: Set up AWS SAM CLI
+        uses: aws-actions/setup-sam@v2
+
+      - name: Authenticate with AWS via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: eu-west-2
+
+      - name: Build Lambda package (Linux arm64)
+        run: sam build --use-container
+
+      - name: Deploy SAM stack
+        run: |
+          sam deploy \
+            --stack-name kadabu-prod \
+            --region eu-west-2 \
+            --resolve-s3 \
+            --capabilities CAPABILITY_IAM \
+            --no-confirm-changeset \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              "DatabaseUrl=${{ secrets.DATABASE_URL }}" \
+              "SecretKey=${{ secrets.SECRET_KEY }}" \
+              "ResendApiKey=${{ secrets.RESEND_API_KEY }}" \
+              "EmailFrom=${{ secrets.EMAIL_FROM }}" \
+              "AppOrigin=${{ secrets.APP_ORIGIN }}"
+
