@@ -28,12 +28,12 @@ class Config:
         self.OTP_DEV_CODE = env.get("OTP_DEV_CODE") or None
         self.SMS_PROVIDER = env.get("SMS_PROVIDER", "console")
         # How sign-in codes travel.
-        # "email" (the default): we email a 6-digit code through SendGrid; the person types it in.
+        # "email" (the default): we email a 6-digit code through Resend; the person types it in.
         # "whatsapp" and "sms" are older options kept in the code but not used.
         self.SIGNIN_CHANNEL = env.get("SIGNIN_CHANNEL", "email").lower()
-        self.EMAIL_PROVIDER = env.get("EMAIL_PROVIDER", "console").lower()  # console (dev/test) | sendgrid
-        self.SENDGRID_API_KEY = env.get("SENDGRID_API_KEY", "")
-        self.EMAIL_FROM = env.get("EMAIL_FROM", "")  # a sender verified in SendGrid, e.g. no-reply@kadabu.ng
+        self.EMAIL_PROVIDER = env.get("EMAIL_PROVIDER", "console").lower()  # console (dev/test) | resend
+        self.RESEND_API_KEY = env.get("RESEND_API_KEY", "")
+        self.EMAIL_FROM = env.get("EMAIL_FROM", "")  # on a domain verified in Resend, e.g. no-reply@kadabu.ng
         self.EMAIL_FROM_NAME = env.get("EMAIL_FROM_NAME", "Kadabu")
         dev_number = "+2340000000000" if self.APP_ENV in {"development", "test"} else ""
         self.WHATSAPP_NUMBER = env.get("WHATSAPP_NUMBER", dev_number)
@@ -98,12 +98,12 @@ class Config:
             if not self.APP_ORIGIN.startswith("https://"):
                 problems.append("APP_ORIGIN must be https")
             if self.SIGNIN_CHANNEL == "email":
-                if self.EMAIL_PROVIDER != "sendgrid":
-                    problems.append("EMAIL_PROVIDER must be sendgrid outside development and test")
-                if not self.SENDGRID_API_KEY.startswith("SG."):
-                    problems.append("SENDGRID_API_KEY is required (it starts with SG.)")
+                if self.EMAIL_PROVIDER != "resend":
+                    problems.append("EMAIL_PROVIDER must be resend outside development and test")
+                if not self.RESEND_API_KEY.startswith("re_"):
+                    problems.append("RESEND_API_KEY is required (it starts with re_)")
                 if "@" not in self.EMAIL_FROM:
-                    problems.append("EMAIL_FROM must be the sender address verified in SendGrid")
+                    problems.append("EMAIL_FROM must be an address on the domain verified in Resend")
             if self.SIGNIN_CHANNEL == "sms" and self.SMS_PROVIDER == "console":
                 problems.append("SMS_PROVIDER=console only works in development and test")
             if self.SIGNIN_CHANNEL == "whatsapp":
@@ -126,10 +126,10 @@ class Config:
             problems.append("VAPID_SUBJECT must start with mailto: or https://")
         if self.SIGNIN_CHANNEL not in {"email", "whatsapp", "sms"}:
             problems.append("SIGNIN_CHANNEL must be email, whatsapp or sms")
-        if self.EMAIL_PROVIDER not in {"console", "sendgrid"}:
-            problems.append("EMAIL_PROVIDER must be console or sendgrid")
-        if self.EMAIL_PROVIDER == "sendgrid" and not (self.SENDGRID_API_KEY and "@" in self.EMAIL_FROM):
-            problems.append("EMAIL_PROVIDER=sendgrid needs SENDGRID_API_KEY and EMAIL_FROM")
+        if self.EMAIL_PROVIDER not in {"console", "resend"}:
+            problems.append("EMAIL_PROVIDER must be console or resend")
+        if self.EMAIL_PROVIDER == "resend" and not (self.RESEND_API_KEY and "@" in self.EMAIL_FROM):
+            problems.append("EMAIL_PROVIDER=resend needs RESEND_API_KEY and EMAIL_FROM")
         if self.OTP_DEV_CODE and not self.dev_shortcuts_allowed:
             problems.append("OTP_DEV_CODE must be unset outside development and test")
         if problems:

@@ -110,7 +110,7 @@ nothing twice. Using a `clientRef` again for something different gives `409 IDEM
 ## 3. Signing in
 
 People sign in with their **email address and a 6-digit code** that the server emails to them
-through SendGrid. The code lasts 10 minutes. There are no passwords.
+through Resend. The code lasts 10 minutes. There are no passwords.
 
 ### Normal sign-in
 

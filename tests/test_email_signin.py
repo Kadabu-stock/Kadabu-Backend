@@ -1,11 +1,11 @@
-"""Email sign-in (SIGNIN_CHANNEL=email, the channel in use): a 6-digit code is emailed through SendGrid."""
+"""Email sign-in (SIGNIN_CHANNEL=email, the channel in use): a 6-digit code is emailed through Resend."""
 
 import pytest
 from sqlalchemy import select
 
 from app.config import Config
 from app.extensions import db
-from app.mailer import EmailNotSent, deliver, normalise_email, sendgrid_payload
+from app.mailer import EmailNotSent, deliver, normalise_email, resend_payload
 from app.models import Notification, OtpCode, User
 from tests.conftest import ORIGIN, admin_sign_in, last_code, sign_in
 
@@ -243,12 +243,12 @@ def test_state_and_people_list_show_email(app, seeded):
     assert {p["email"] for p in people} >= {UMAR_EMAIL, SANI_EMAIL}
 
 
-# ---- SendGrid ----
+# ---- Resend ----
 
-SG = {
+RS = {
     "APP_ENV": "production",
-    "EMAIL_PROVIDER": "sendgrid",
-    "SENDGRID_API_KEY": "SG.secret",
+    "EMAIL_PROVIDER": "resend",
+    "RESEND_API_KEY": "re_secret",
     "EMAIL_FROM": "no-reply@kadabu.ng",
     "EMAIL_FROM_NAME": "Kadabu",
 }
@@ -261,13 +261,13 @@ def test_normalise_email():
             normalise_email(bad)
 
 
-def test_sendgrid_payload_has_text_html_and_no_tracking():
-    p = sendgrid_payload("a@b.com", "Code: 123456", "Use <this>\n123456", SG)
-    assert p["personalizations"] == [{"to": [{"email": "a@b.com"}]}]
-    assert p["from"] == {"email": "no-reply@kadabu.ng", "name": "Kadabu"}
-    assert p["content"][0] == {"type": "text/plain", "value": "Use <this>\n123456"}
-    assert "&lt;this&gt;<br>123456" in p["content"][1]["value"]
-    assert p["tracking_settings"]["click_tracking"]["enable"] is False
+def test_resend_payload_has_text_and_escaped_html():
+    p = resend_payload("a@b.com", "Code: 123456", "Use <this>\n123456", RS)
+    assert p["to"] == ["a@b.com"]
+    assert p["from"] == '"Kadabu" <no-reply@kadabu.ng>'
+    assert p["subject"] == "Code: 123456"
+    assert p["text"] == "Use <this>\n123456"
+    assert "&lt;this&gt;<br>123456" in p["html"]
 
 
 class FakeResponse:
@@ -275,25 +275,25 @@ class FakeResponse:
         self.status_code = status
 
 
-def test_sendgrid_is_called_with_the_key(app, monkeypatch):
+def test_resend_is_called_with_the_key(app, monkeypatch):
     import requests
 
     calls = []
 
     def fake_post(url, json, headers, timeout):
         calls.append((url, json, headers))
-        return FakeResponse(202)
+        return FakeResponse(200)
 
     monkeypatch.setattr(requests, "post", fake_post)
-    deliver("a@b.com", "Subject", "Body", SG)
+    deliver("a@b.com", "Subject", "Body", RS)
     url, body, headers = calls[0]
-    assert url == "https://api.sendgrid.com/v3/mail/send"
-    assert headers["Authorization"] == "Bearer SG.secret" and body["subject"] == "Subject"
+    assert url == "https://api.resend.com/emails"
+    assert headers["Authorization"] == "Bearer re_secret" and body["subject"] == "Subject"
 
 
-def test_sendgrid_error_raises_so_the_job_retries(app, monkeypatch):
+def test_resend_error_raises_so_the_job_retries(app, monkeypatch):
     import requests
 
     monkeypatch.setattr(requests, "post", lambda *a, **k: FakeResponse(401))
     with pytest.raises(EmailNotSent):
-        deliver("a@b.com", "Subject", "Body", SG)
+        deliver("a@b.com", "Subject", "Body", RS)

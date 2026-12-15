@@ -1,4 +1,4 @@
-"""Email sign-in through SendGrid: people sign in with a 6-digit code sent to their email.
+"""Email sign-in through Resend: people sign in with a 6-digit code sent to their email.
 
 Non-destructive. Nothing is dropped; existing rows keep working.
 - users.email (new, nullable): lower-case, unique among active people. People added before this
