@@ -46,8 +46,8 @@ jobs:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: eu-west-2
 
-      - name: Build Lambda package (Linux arm64)
-        run: sam build --use-container
+      - name: Build Lambda package (Linux x86_64)
+        run: sam build
 
       - name: Deploy SAM stack
         run: |
